@@ -311,8 +311,9 @@ impl Project {
         if release {
             build.arg("--release");
         }
-        // Spend the extra link time only on binaries distributed to users.
-        if out.is_some() {
+        // Official packages always use fat LTO. Local test packages keep the
+        // same default, but CI can explicitly choose a faster test profile.
+        if out.is_some() && (official || env::var_os("CARGO_PROFILE_RELEASE_LTO").is_none()) {
             build.env("CARGO_PROFILE_RELEASE_LTO", "fat");
         }
         let (name, id, exe) = if daily {

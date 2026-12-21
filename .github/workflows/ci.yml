@@ -83,6 +83,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-package
+      # A restored target cache can contain an incomplete generated directory.
+      # Clear only this job's disposable output; preserve the local replacement guard.
+      - name: Clear cached test installer output
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'target/package/test') {
+            Remove-Item -LiteralPath 'target/package/test' -Recurse -Force -ErrorAction Stop
+          }
       # package already runs VoiceX.exe --check-package on the staged
       # payload and executes the NSIS installer /VERIFYONLY to extract
       # and run the packaged binary again using a temporary database.
