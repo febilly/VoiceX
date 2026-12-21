@@ -39,7 +39,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.event_name != 'pull_request' }}
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Test core, sync protocol and server
         run: cargo test --locked -p voicex-core -p voicex-sync-protocol -p voicex-sync-server --all-features
 
@@ -75,6 +75,9 @@ jobs:
     timeout-minutes: 90
     env:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      # This job only builds the test installer. Official releases keep Cargo.toml's profile.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@v4
         with:

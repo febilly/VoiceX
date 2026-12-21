@@ -1069,7 +1069,7 @@ impl Shell {
             .child(toggle(
                 "correction-learning",
                 tr("从输入后修改中学习"),
-                tr("需开启修改记录。仅将当前应用的疑似纠错词对和重复出现的热词发送给已配置的模型。"),
+                tr("需开启修改记录。可在纠错记忆中管理词条；仅发送相关词对和热词。"),
                 form.learning,
                 |f, v| f.learning = v,
             ))

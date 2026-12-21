@@ -1972,3 +1972,70 @@ async fn fixed_choices_separate_highlight_from_selection_and_skip_disabled_rows(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn correction_page_controls_update_the_recalled_memory(cx: &mut TestAppContext) {
+    use crate::library::Request;
+    use voicex_core::{
+        post_edit::learning::{self, Change, Rule, Scope},
+        storage::{Database, edits},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(root.path()).unwrap();
+    edits::save_policy(
+        db.connection(),
+        &edits::Settings {
+            mode: edits::Mode::Records,
+        },
+    )
+    .unwrap();
+    let catalog = learning::change(
+        &db,
+        Change::Save {
+            previous: None,
+            rule: Rule {
+                scope: Scope::default(),
+                before: "voicex".into(),
+                after: "VoiceX".into(),
+            },
+        },
+    )
+    .unwrap();
+    let id = catalog.entries[0].id.clone();
+    let cfg = AppSettings {
+        enable_correction_learning: true,
+        ..fixture()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Corrections, &cfg);
+    shell.update(cx, |s, cx| {
+        s.library_reply(crate::library::Reply::Corrections(Ok(catalog)), cx);
+    });
+    let toggle = format!("toggle-correction-{id}");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click(toggle.clone(), cx);
+    })
+    .unwrap();
+    let Event::Query(request @ Request::Corrections(Some(Change::SetDisabled { .. }))) =
+        rx.try_recv().unwrap()
+    else {
+        panic!("expected a correction update");
+    };
+    let reply = request.run(Ok(&db));
+    shell.update(cx, |s, cx| s.library_reply(reply, cx));
+    assert!(learning::recall(&db, "windows", "editor").is_empty());
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click(toggle.clone(), cx);
+    })
+    .unwrap();
+    let Event::Query(request @ Request::Corrections(Some(Change::SetDisabled { .. }))) =
+        rx.try_recv().unwrap()
+    else {
+        panic!("expected a correction update");
+    };
+    let reply = request.run(Ok(&db));
+    shell.update(cx, |s, cx| s.library_reply(reply, cx));
+    assert_eq!(learning::recall(&db, "windows", "editor")[0].after, "VoiceX");
+}

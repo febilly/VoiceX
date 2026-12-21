@@ -210,10 +210,15 @@ impl Shell {
     pub fn observation_changed(&mut self, cx: &mut Context<Self>) {
         if self.inputs.page == Page::Input {
             cx.notify();
+        } else if self.inputs.page == Page::Corrections {
+            self.request_corrections(None);
+            cx.notify();
         }
     }
     pub fn refresh_library(&mut self) {
-        if self.inputs.page == Page::History {
+        if self.inputs.page == Page::Corrections {
+            self.request_corrections(None);
+        } else if self.inputs.page == Page::History {
             self.confirm_delete = None;
             if self.browser.edits.open {
                 self.browser.edits.load(&self.bus, false);
@@ -232,6 +237,7 @@ impl Shell {
     pub fn library_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let b = &mut self.browser;
         match reply {
+            Reply::Corrections(result) => self.corrections.accept(result),
             Reply::Folder(result) => match result {
                 Ok(path) => cx.open_with_system(&path),
                 Err(error) => b.error = Some(error),

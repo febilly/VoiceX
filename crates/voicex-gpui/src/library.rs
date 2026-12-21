@@ -63,6 +63,7 @@ pub struct Insights {
 }
 
 pub enum Request {
+    Corrections(Option<voicex_core::post_edit::learning::Change>),
     Tracking(bool),
     Comparisons(u64, usize, usize),
     DiscardEdit(String, String),
@@ -79,6 +80,7 @@ pub enum Request {
 }
 
 pub enum Reply {
+    Corrections(Result<voicex_core::post_edit::learning::Catalog, String>),
     Folder(Result<PathBuf, String>),
     Tracking(Result<bool, String>),
     Comparisons(u64, usize, Result<crate::changes::Page, String>),
@@ -128,6 +130,14 @@ fn stats(
 impl Request {
     pub fn run(self, db: Result<&Database, String>) -> Reply {
         match self {
+            Self::Corrections(change) => Reply::Corrections(db.and_then(|db| {
+                use voicex_core::post_edit::learning;
+                match change {
+                    Some(change) => learning::change(db, change),
+                    None => learning::catalog(db),
+                }
+                .map_err(|e| e.to_string())
+            })),
             Self::OpenFolder => Reply::Folder(db.and_then(|db| {
                 let path = db.recordings_dir();
                 crate::audio::archive::directory(path).map_err(|e| e.to_string())?;

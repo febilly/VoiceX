@@ -11,7 +11,7 @@ runs:
       with:
         workspaces: .
         shared-key: ${{ inputs.key }}${{ runner.os == 'Windows' && '-aws-lc-first' || '' }}
-        save-if: ${{ github.event_name != 'pull_request' }}
+        save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # rust-cache restores archives without registry/src. aws-lc-sys tracks an
     # NTFS short path, so unpack it before aws-lc-rs can take the same alias.
     - name: Stabilize the aws-lc-sys short path

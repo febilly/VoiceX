@@ -136,11 +136,23 @@ pub fn check_package() -> anyhow::Result<()> {
     let mut words = String::new();
     learning::append_hotwords(&mut words, &memories);
     anyhow::ensure!(words == "反力");
+    let entry = learning::catalog(&db)?.entries.remove(0);
+    learning::change(
+        &db,
+        learning::Change::SetDisabled {
+            id: entry.id.clone(),
+            disabled: true,
+        },
+    )?;
+    anyhow::ensure!(learning::recall(&db, "windows", "package-check").is_empty());
+    learning::change(&db, learning::Change::Delete(entry.id))?;
+    anyhow::ensure!(learning::catalog(&db)?.entries.is_empty());
 
     settings.tts_summary_prompt_template = Some("Package {{DETAIL}}".to_owned());
     db.save_settings(&settings)?;
     db.close()?;
     let db = open_profile(temp.path())?;
+    anyhow::ensure!(learning::catalog(&db)?.entries.is_empty());
     anyhow::ensure!(
         db.get_settings()?.tts_summary_prompt_template == settings.tts_summary_prompt_template
     );
@@ -296,7 +308,7 @@ fn learned_asr_settings(db: &Database, settings: &AppSettings) -> Option<AppSett
         return None;
     }
     let memories = correction_memories(db, settings);
-    if !memories.iter().any(|m| m.count >= 2) {
+    if !memories.iter().any(|m| m.asr_ready()) {
         return None;
     }
     let mut session = settings.clone();

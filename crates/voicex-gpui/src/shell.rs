@@ -23,6 +23,7 @@ mod sync_page;
 mod targets;
 pub(crate) use targets::AppImages;
 mod detail;
+mod corrections;
 mod dictionary;
 mod general;
 mod history;
@@ -52,6 +53,7 @@ pub struct Shell {
     sync: sync_page::Panel,
     pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
     dictionary: Option<dictionary::Form>,
+    corrections: corrections::Panel,
     rules: Option<rules::Form>,
     expanded_prompt: Option<prompts::Expanded>,
     pub polish_form: Option<polish::Form>,
@@ -86,6 +88,7 @@ impl Shell {
             general: Default::default(),
             inputs: Default::default(),
             dictionary: None,
+            corrections: Default::default(),
             rules: None,
             polish_form: None,
             expanded_prompt: None,
