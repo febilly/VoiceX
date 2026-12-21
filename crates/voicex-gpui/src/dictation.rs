@@ -118,8 +118,11 @@ pub fn check_package() -> anyhow::Result<()> {
         },
     )?;
     for _ in 0..2 {
-        let mut row =
-            voicex_core::local_asr::dictation_record("测试支座返力数据".into(), 100, "local".into());
+        let mut row = voicex_core::local_asr::dictation_record(
+            "测试支座返力数据".into(),
+            100,
+            "local".into(),
+        );
         row.target_app_platform = Some("windows".into());
         row.target_app_key = Some("package-check".into());
         let id = row.id.clone();
@@ -1310,6 +1313,7 @@ mod tests {
                 enabled: initial.enable_llm_correction,
                 translation: initial.translation_enabled,
                 context: initial.enable_llm_history_context,
+                learning: initial.enable_correction_learning,
                 prompt: initial.llm_prompt_template.clone(),
                 translation_prompt: initial.translation_prompt_template.clone(),
             })),

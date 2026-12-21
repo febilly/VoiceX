@@ -75,8 +75,7 @@ fn extract(before: &str, after: &str) -> Option<(String, String)> {
     if han {
         // Never bias a single Han character across arbitrary contexts.
         if from.len() == 1 {
-            if a
-                .get(from.end)
+            if a.get(from.end)
                 .zip(b.get(to.end))
                 .is_some_and(|(x, y)| x == y && mandarin(x).is_some())
             {
