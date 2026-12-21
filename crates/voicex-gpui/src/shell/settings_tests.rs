@@ -2037,5 +2037,8 @@ async fn correction_page_controls_update_the_recalled_memory(cx: &mut TestAppCon
     };
     let reply = request.run(Ok(&db));
     shell.update(cx, |s, cx| s.library_reply(reply, cx));
-    assert_eq!(learning::recall(&db, "windows", "editor")[0].after, "VoiceX");
+    assert_eq!(
+        learning::recall(&db, "windows", "editor")[0].after,
+        "VoiceX"
+    );
 }

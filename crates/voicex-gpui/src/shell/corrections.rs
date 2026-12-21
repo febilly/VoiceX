@@ -184,7 +184,11 @@ impl Shell {
             .settings
             .as_ref()
             .is_some_and(|s| s.polish.learning);
-        let tracking = self.corrections.catalog.as_ref().is_some_and(|c| c.tracking);
+        let tracking = self
+            .corrections
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.tracking);
         let active = enabled && tracking;
         let warning = if !enabled {
             Some(tr("自动纠错学习尚未开启，请在 LLM 设置中打开。"))
@@ -399,7 +403,11 @@ impl Shell {
                         )
                         .child(
                             Button::new(format!("delete-correction-{id}"))
-                                .label(if confirmed { tr("确认删除") } else { tr("删除") })
+                                .label(if confirmed {
+                                    tr("确认删除")
+                                } else {
+                                    tr("删除")
+                                })
                                 .ghost()
                                 .compact()
                                 .disabled(locked)

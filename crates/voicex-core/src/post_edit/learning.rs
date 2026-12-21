@@ -173,7 +173,9 @@ impl Rule {
             !term.is_empty()
                 && term == term.trim()
                 && term.chars().count() <= 48
-                && term.chars().all(|c| c.is_alphanumeric() || " -_.+".contains(c))
+                && term
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " -_.+".contains(c))
         };
         if !valid(&self.before)
             || !valid(&self.after)
@@ -182,7 +184,8 @@ impl Rule {
                 && (self.scope.platform.is_empty() || self.scope.app_key.is_empty()))
         {
             return Err(StorageError::InvalidInput(
-                "Use two different short spellings (up to 48 letters, numbers, spaces or -_.+)".into(),
+                "Use two different short spellings (up to 48 letters, numbers, spaces or -_.+)"
+                    .into(),
             ));
         }
         Ok(())
@@ -207,8 +210,14 @@ pub struct Catalog {
 
 #[derive(Debug, Clone)]
 pub enum Change {
-    Save { previous: Option<String>, rule: Rule },
-    SetDisabled { id: String, disabled: bool },
+    Save {
+        previous: Option<String>,
+        rule: Rule,
+    },
+    SetDisabled {
+        id: String,
+        disabled: bool,
+    },
     Delete(String),
 }
 
@@ -223,7 +232,9 @@ struct Policy {
 
 fn policy(conn: &rusqlite::Connection) -> Result<Policy, StorageError> {
     storage::get_user_config_value_in(conn, POLICY_KEY)?
-        .map(|json| serde_json::from_str(&json).map_err(|e| StorageError::SerializeFailed(e.to_string())))
+        .map(|json| {
+            serde_json::from_str(&json).map_err(|e| StorageError::SerializeFailed(e.to_string()))
+        })
         .transpose()
         .map(Option::unwrap_or_default)
 }
@@ -348,9 +359,13 @@ pub fn change(db: &Database, change: Change) -> Result<Catalog, StorageError> {
     let mut policy = policy(&tx)?;
     let current = catalog_with(&tx, &policy)?;
     let find = |id: &str| {
-        current.entries.iter().find(|entry| entry.id == id).ok_or_else(|| {
-            StorageError::InvalidInput("Correction no longer exists; refresh the list".into())
-        })
+        current
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| {
+                StorageError::InvalidInput("Correction no longer exists; refresh the list".into())
+            })
     };
     match change {
         Change::Save { previous, rule } => {
@@ -359,7 +374,9 @@ pub fn change(db: &Database, change: Change) -> Result<Catalog, StorageError> {
             if let Some(previous) = previous {
                 let entry = find(&previous)?;
                 if entry.rule.scope != rule.scope {
-                    return Err(StorageError::InvalidInput("Cannot change correction scope".into()));
+                    return Err(StorageError::InvalidInput(
+                        "Cannot change correction scope".into(),
+                    ));
                 }
                 if previous != id {
                     policy.manual.retain(|r| r.id() != previous);
@@ -389,10 +406,12 @@ pub fn change(db: &Database, change: Change) -> Result<Catalog, StorageError> {
         }
     }
     if policy.manual.len() > MANUAL_LIMIT {
-        return Err(StorageError::InvalidInput("Manual correction limit reached (500)".into()));
+        return Err(StorageError::InvalidInput(
+            "Manual correction limit reached (500)".into(),
+        ));
     }
-    let json = serde_json::to_string(&policy)
-        .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+    let json =
+        serde_json::to_string(&policy).map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
     storage::set_user_config_value_in(&tx, POLICY_KEY, &json)?;
     let result = catalog_with(&tx, &policy)?;
     tx.commit()?;
