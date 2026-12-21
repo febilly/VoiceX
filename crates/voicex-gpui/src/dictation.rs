@@ -107,6 +107,33 @@ pub fn check_package() -> anyhow::Result<()> {
         db.persist_record(row.clone())?;
         anyhow::ensure!(db.history_recording(&row.id)?.is_file());
     }
+    // Exercise correction learning in the actual packaged binary. The
+    // fixture is isolated in the throwaway profile and requires no API key.
+    anyhow::ensure!(!settings.enable_correction_learning);
+    use voicex_core::storage::edits;
+    edits::save_policy(
+        db.connection(),
+        &edits::Settings {
+            mode: edits::Mode::Records,
+        },
+    )?;
+    for _ in 0..2 {
+        let mut row =
+            voicex_core::local_asr::dictation_record("测试支座返力数据".into(), 100, "local".into());
+        row.target_app_platform = Some("windows".into());
+        row.target_app_key = Some("package-check".into());
+        let id = row.id.clone();
+        anyhow::ensure!(db.persist_record(row)?);
+        edits::set_final_text_with_parents(db.connection(), &id, "测试支座反力数据", None)?;
+    }
+    let memories = learning::recall(&db, "windows", "package-check");
+    anyhow::ensure!(memories.len() == 1 && memories[0].count == 2);
+    anyhow::ensure!(learning::prompt_for(&memories, "计算返力").contains("反力"));
+    anyhow::ensure!(learning::recall(&db, "windows", "other-app").is_empty());
+    let mut words = String::new();
+    learning::append_hotwords(&mut words, &memories);
+    anyhow::ensure!(words == "反力");
+
     settings.tts_summary_prompt_template = Some("Package {{DETAIL}}".to_owned());
     db.save_settings(&settings)?;
     db.close()?;

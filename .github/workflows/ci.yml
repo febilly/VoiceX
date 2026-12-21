@@ -44,14 +44,14 @@ jobs:
         run: cargo test --locked -p voicex-core -p voicex-sync-protocol -p voicex-sync-server --all-features
 
   gpui:
-    if: github.event_name == 'workflow_dispatch'
     name: GPUI and Sync V2 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Windows runs on every CI event; keep macOS opt-in as before.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest", "windows-latest"]' || '["windows-latest"]') }}
     env:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
     steps:
@@ -68,3 +68,29 @@ jobs:
       - name: Run tests including desktop integrations and isolated two-device sync
         if: inputs.integration
         run: cargo xtask integration
+
+  windows-package:
+    name: Build and smoke-test Windows x64 installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-package
+      # package already runs VoiceX.exe --check-package on the staged
+      # payload and executes the NSIS installer /VERIFYONLY to extract
+      # and run the packaged binary again using a temporary database.
+      - name: Build installer and execute the packaged binary
+        run: cargo xtask package
+      - name: Verify the test installer and update signature
+        run: cargo xtask verify target/package/test
+      - name: Upload tested Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceX-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/package/test/
+          if-no-files-found: error
+          retention-days: 7
