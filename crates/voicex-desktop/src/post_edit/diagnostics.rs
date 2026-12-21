@@ -52,7 +52,7 @@ pub enum Reason {
     CompositionActive,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub enabled: bool,
@@ -66,6 +66,77 @@ pub struct Snapshot {
     pub range_evidence: Option<&'static str>,
     pub last_observed_ms: Option<u64>,
     pub had_intermediate_changes: bool,
+}
+
+/// Explicit, local-only developer view. Never serialize or log these strings.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DebugSnapshot {
+    pub raw: Option<String>,
+    pub original: Option<String>,
+    pub tracked: Option<String>,
+    pub confirmed: Option<String>,
+    pub stable: bool,
+    pub read_issue: Option<Reason>,
+}
+
+static DEBUG: Mutex<Option<DebugSnapshot>> = Mutex::new(None);
+
+pub fn debug_enabled() -> bool {
+    DEBUG.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+pub fn set_debug_enabled(enabled: bool) {
+    *DEBUG.lock().unwrap_or_else(|e| e.into_inner()) = enabled.then(DebugSnapshot::default);
+}
+
+pub fn debug_snapshot() -> Option<DebugSnapshot> {
+    DEBUG.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn clear_debug() {
+    if let Some(trace) = DEBUG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        *trace = DebugSnapshot::default();
+    }
+}
+
+pub(super) fn debug_sample(
+    attempt: u64,
+    raw: Option<&str>,
+    observation: &super::observation::Observation,
+    issue: Option<Reason>,
+) {
+    let mut state = DEBUG.lock().unwrap_or_else(|e| e.into_inner());
+    if !enabled() || !super::coordinator::attempt_is_current(attempt) {
+        return;
+    }
+    if let Some(trace) = state.as_mut() {
+        trace.raw = raw.map(str::to_owned);
+        trace.original = Some(observation.original_text().to_owned());
+        trace.tracked = Some(observation.tracked_text().to_owned());
+        trace.confirmed = observation.confirmed_text().map(str::to_owned);
+        trace.stable = observation.is_stable() && issue.is_none();
+        trace.read_issue = issue;
+    }
+}
+
+fn debug_status(status: Status, reason: Reason) {
+    let mut state = DEBUG.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(trace) = state.as_mut() {
+        if status == Status::Verifying {
+            *trace = DebugSnapshot::default();
+        } else if reason == Reason::FieldCleared {
+            trace.raw = Some(String::new());
+            trace.stable = false;
+            trace.read_issue = None;
+        } else if matches!(
+            reason,
+            Reason::SecureInput | Reason::SecurityUnknown | Reason::TargetChanged
+        ) {
+            trace.raw = None;
+            trace.stable = false;
+            trace.read_issue = Some(reason);
+        }
+    }
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -111,6 +182,7 @@ pub fn snapshot() -> Snapshot {
 pub fn set_enabled(enabled: bool) -> Snapshot {
     ENABLED.store(enabled, Ordering::SeqCst);
     super::coordinator::cancel();
+    clear_debug();
     let mut state = current().lock().unwrap_or_else(|e| e.into_inner());
     *state = Snapshot {
         enabled,
@@ -162,6 +234,7 @@ pub(super) fn publish(
         state.last_observed_ms = None;
         state.had_intermediate_changes = false;
     }
+    debug_status(status, reason);
     drop(state);
     if changed {
         notify();
@@ -189,6 +262,9 @@ pub(super) fn boundary(reason: Reason) {
     if enabled() && matches!(state.status, Status::Verifying | Status::Observing) {
         state.status = Status::Partial;
         state.reason = reason;
+        if reason == Reason::SessionCancelled {
+            clear_debug();
+        }
         drop(state);
         notify();
     }
@@ -198,6 +274,62 @@ pub(super) fn boundary(reason: Reason) {
 mod tests {
     use super::*;
     use crate::post_edit::coordinator;
+
+    #[test]
+    fn debug_trace_is_opt_in_and_preserves_confirmed_text_on_clear() {
+        use super::super::{
+            observation::{Observation, STABLE_FOR},
+            range::{RangeTracker, Snapshot as RangeSnapshot},
+        };
+        use std::time::Instant;
+
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_debug_enabled(false);
+        set_enabled(true);
+        let attempt = coordinator::begin_attempt();
+        fn sample(text: &str) -> RangeSnapshot<'_> {
+            RangeSnapshot {
+                target: 1,
+                text,
+                selection_utf16: Some(0..0),
+            }
+        }
+        let tracker =
+            RangeTracker::from_before_after(&sample(""), &sample("去上嗨"), "去上嗨").unwrap();
+        let now = Instant::now();
+        let mut observation = Observation::new(1, tracker, now);
+
+        debug_sample(attempt, Some("去上嗨"), &observation, None);
+        assert!(debug_snapshot().is_none());
+
+        set_debug_enabled(true);
+        debug_sample(attempt, Some("去上嗨"), &observation, None);
+        assert!(debug_snapshot().unwrap().confirmed.is_none());
+        let edited = sample("去上海");
+        observation.sample(1, &edited, now + STABLE_FOR).unwrap();
+        debug_sample(attempt, Some(edited.text), &observation, None);
+        let trace = debug_snapshot().unwrap();
+        assert_eq!(trace.tracked.as_deref(), Some("去上海"));
+        assert!(!trace.stable);
+        observation
+            .sample(1, &edited, now + STABLE_FOR * 2)
+            .unwrap();
+        debug_sample(attempt, Some(edited.text), &observation, None);
+        assert!(debug_snapshot().unwrap().stable);
+        publish(attempt, Status::Partial, Reason::FieldCleared, None, None);
+        let trace = debug_snapshot().unwrap();
+        assert_eq!(trace.raw.as_deref(), Some(""));
+        assert_eq!(trace.confirmed.as_deref(), Some("去上海"));
+        assert!(!serde_json::to_string(&snapshot()).unwrap().contains("去上"));
+
+        let next = coordinator::begin_attempt();
+        debug_sample(attempt, Some("stale"), &observation, None);
+        assert!(debug_snapshot().unwrap().raw.is_none());
+        set_debug_enabled(false);
+        debug_sample(next, Some("hidden"), &observation, None);
+        assert!(debug_snapshot().is_none());
+        set_enabled(false);
+    }
 
     #[test]
     fn disabled_or_stale_attempts_cannot_repopulate_the_user_visible_status() {

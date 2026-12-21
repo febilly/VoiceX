@@ -455,8 +455,10 @@ fn establish_baseline(
                 super::range::RangeEvidence::BeforeAfterVerified => "before_after_verified",
                 _ => "post_anchored",
             };
+            let observation = Observation::new(generation, tracker, after.read_at);
+            diagnostics::debug_sample(attempt, Some(&after.text), &observation, None);
             return Ok(Baseline {
-                observation: Observation::new(generation, tracker, after.read_at),
+                observation,
                 at: after.read_at,
                 strategy: if after.event_driven {
                     "event_with_polling"
@@ -629,6 +631,12 @@ fn observe(
         let snapshot = match read {
             Ok(snapshot) => snapshot,
             Err(ReadError::FieldCleared) => {
+                diagnostics::debug_sample(
+                    attempt,
+                    Some(""),
+                    observation,
+                    Some(Reason::FieldCleared),
+                );
                 return Completion::cached(observation, generation, EndReason::FieldCleared);
             }
             // Chromium editors briefly report no value while they re-render
@@ -640,6 +648,12 @@ fn observe(
                 | ReadError::NoValue),
             ) => {
                 observation.unresolved_input();
+                let issue = match error {
+                    ReadError::WindowChanged => Reason::RangeAmbiguous,
+                    ReadError::NoValue => Reason::NoValue,
+                    _ => Reason::CompositionActive,
+                };
+                diagnostics::debug_sample(attempt, None, observation, Some(issue));
                 let can_retry_next_recording = stop_reason == Some(EndReason::NextRecording)
                     && error == ReadError::NoValue
                     && !retried_next_recording_no_value
@@ -673,6 +687,7 @@ fn observe(
             Err(error) => {
                 let mut done = Completion::cached(observation, generation, EndReason::ReadFailed);
                 let (_, reason, code) = error_details(error, true);
+                diagnostics::debug_sample(attempt, None, observation, Some(reason));
                 done.reason = reason;
                 done.code = code;
                 done.generation = error_generation(worker, generation, error).unwrap_or(generation);
@@ -713,6 +728,9 @@ fn observe(
                 | SampleError::ReadBudgetExceeded => (Reason::BudgetExceeded, false),
                 _ => (Reason::Interrupted, false),
             };
+            let raw = (!matches!(reason, Reason::TargetChanged | Reason::Interrupted))
+                .then_some(snapshot.text.as_str());
+            diagnostics::debug_sample(attempt, raw, observation, Some(reason));
             if retryable && !terminal {
                 retry(false);
                 continue;
@@ -730,6 +748,7 @@ fn observe(
             }
             return done;
         }
+        diagnostics::debug_sample(attempt, Some(&snapshot.text), observation, None);
         if terminal {
             let result = observation.finish(stop_reason.unwrap_or(EndReason::Timeout));
             let reason = result_reason(&result);

@@ -1,65 +1,9 @@
 use super::*;
 use crate::changes::{self, Comparison, Line};
-use crate::post_edit::diagnostics::{self, Reason, Status};
+use crate::correction_debug::description;
+use crate::post_edit::diagnostics;
 use gpui_kit::TestSupportExt;
 use std::collections::HashSet;
-fn description(snapshot: diagnostics::Snapshot) -> String {
-    let text = match snapshot.status {
-        Status::Disabled => tr("已关闭"),
-        Status::Ready => tr("已开启，等待下一次普通听写"),
-        Status::Verifying => tr("正在核对输入位置"),
-        Status::Observing => tr("已确认基线，正在观察"),
-        Status::ObservedUnchanged => tr("观察结束：未观察到净修改"),
-        Status::ObservedEdited => tr("观察结束：观察到净修改"),
-        Status::Partial => tr("未能完整观察"),
-        Status::Ambiguous => tr("文字范围无法确定"),
-        Status::BaselineUnavailable => tr("未能确认输入基线"),
-        Status::Skipped => tr("本次未观察"),
-        Status::ReadFailed => tr("读取失败"),
-    };
-    let reason = match snapshot.reason {
-        Reason::None => "",
-        Reason::ModeExcluded => tr("翻译模式不参与"),
-        Reason::RemoteTargetUnsupported => tr("远程目标暂不支持"),
-        Reason::TargetUnavailable => tr("无法确认目标应用"),
-        Reason::SecureInput => tr("安全输入框"),
-        Reason::SecurityUnknown => tr("无法确认输入框是否安全"),
-        Reason::UnsupportedControl => tr("输入框不支持所需读取能力"),
-        Reason::PermissionDenied => tr("缺少系统辅助功能权限"),
-        Reason::TargetChanged => tr("目标或焦点已改变"),
-        Reason::NoValue => tr("输入框未提供所需数据"),
-        Reason::TooLarge => tr("局部范围超过读取上限"),
-        Reason::ReadTimeout => tr("读取超时或观察器繁忙"),
-        Reason::NativeError => tr("系统读取失败"),
-        Reason::PreReadUnavailable => tr("未取得可信的注入前快照"),
-        Reason::BaselineTransformed => tr("无法用读回内容确认本次输入"),
-        Reason::DispatchFailed => tr("输入命令未完整发出"),
-        Reason::Interrupted => tr("观察被新录音或取消中断"),
-        Reason::FieldCleared => tr("输入框被清空"),
-        Reason::RangeAmbiguous => tr("修改范围存在歧义"),
-        Reason::BudgetExceeded => tr("超过处理预算"),
-        Reason::Timeout => tr("达到观察时限"),
-        Reason::SessionCancelled => tr("录音会话已取消"),
-        Reason::CompositionActive => tr("输入法正在组词"),
-        Reason::FocusLeft => tr("焦点离开目标输入框"),
-        Reason::NextRecording => tr("开始下一次录音"),
-        Reason::NextInjection => tr("发生下一次文字注入"),
-        Reason::ElementDestroyed => tr("目标输入框已销毁"),
-    };
-    let mut out = text.to_owned();
-    if !reason.is_empty() {
-        out.push_str(" · ");
-        out.push_str(reason);
-    }
-    if let (Some(i), Some(d), Some(s)) = (
-        snapshot.insertions,
-        snapshot.deletions,
-        snapshot.substitutions,
-    ) {
-        out.push_str(&format!(" · +{i}  −{d}  ↔ {s}"));
-    }
-    out
-}
 
 pub(super) struct State {
     pub(super) enabled: Option<bool>,

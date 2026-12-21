@@ -257,6 +257,45 @@ fn show_non_activating(hwnd: HWND) {
     }
 }
 
+/// Place the click-through debug window near the top-right of its work area.
+pub(crate) fn show_correction_debug(hwnd: HWND) -> anyhow::Result<()> {
+    use crate::correction_debug::{HEIGHT, WIDTH};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+    configure_hud_window(hwnd);
+    unsafe {
+        let required = (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW).0 as isize;
+        anyhow::ensure!(
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & required == required,
+            "Debug window is not click-through and non-activating"
+        );
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        anyhow::ensure!(GetMonitorInfoW(monitor, &mut info).as_bool());
+        let (mut dx, mut dy) = (0, 0);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy)?;
+        let scale = dx as f32 / 96.;
+        let area = info.rcWork;
+        let width = ((WIDTH * scale).round() as i32).min(area.right - area.left);
+        let height = ((HEIGHT * scale).round() as i32).min(area.bottom - area.top);
+        let gap = (16. * scale).round() as i32;
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            (area.right - width - gap).max(area.left),
+            (area.top + gap).min(area.bottom - height),
+            width,
+            height,
+            SWP_NOACTIVATE,
+        )?;
+    }
+    show_non_activating(hwnd);
+    Ok(())
+}
+
 fn hud_bottom_margin(reserved_bottom: f64, work_height: f64, height: f64) -> f64 {
     let gap = HUD_CAPSULE_GAP - HUD_SHADOW_PAD;
     reserved_bottom + gap.min((work_height - height).max(0.0))

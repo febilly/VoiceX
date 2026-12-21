@@ -12,6 +12,7 @@ mod storage;
 const AUTOSTART_VALUE_NAME: &str = profile::NAME;
 use voicex_desktop::audio::cue;
 use voicex_desktop::autostart;
+mod correction_debug;
 mod dictation;
 mod general;
 mod hotkey;
@@ -103,6 +104,8 @@ enum Event {
     RefreshHistory,
     HistoryTask(history_task::Request),
     ObservationChanged,
+    ToggleCorrectionDebug,
+    CorrectionDebugOpened(u64, Result<WindowHandle<correction_debug::View>, String>),
     AppCache(crossbeam_channel::Sender<app_icons::AppIconLookupRequest>),
     RecentApps(Vec<foreground_app::RecentTargetApp>),
     AppImages(std::collections::HashMap<String, std::sync::Arc<gpui_kit::RenderImage>>),
@@ -190,6 +193,8 @@ struct Lab {
     main: AnyWindowHandle,
     shell: Entity<Shell>,
     hud: WindowHandle<HudView>,
+    correction_debug: Option<WindowHandle<correction_debug::View>>,
+    correction_debug_request: u64,
     bus: Bus,
     worker: crossbeam_channel::Sender<Command>,
     session: Session,
@@ -1116,6 +1121,10 @@ impl Lab {
                 }
             }
             Event::ObservationChanged => self.shell.update(cx, |s, cx| s.observation_changed(cx)),
+            Event::ToggleCorrectionDebug => self.toggle_correction_debug(cx),
+            Event::CorrectionDebugOpened(request, result) => {
+                self.correction_debug_opened(request, result, cx);
+            }
             Event::AppCache(tx) => cx.set_global(shell::AppImages::new(tx)),
             Event::RecentApps(apps) => self.shell.update(cx, |s, cx| {
                 shell::AppImages::invalidate(cx);
@@ -1917,6 +1926,8 @@ fn main() -> anyhow::Result<()> {
                     main,
                     shell,
                     hud,
+                    correction_debug: None,
+                    correction_debug_request: 0,
                     bus: bus.clone(),
                     worker,
                     workers,

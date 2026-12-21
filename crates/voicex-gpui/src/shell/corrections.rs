@@ -229,6 +229,19 @@ impl Shell {
                 cx,
                 tr("自动记忆来自最近的本地修改记录；只作为模型参考，不强制替换。手动词条长期保留。"),
             ))
+            .child(
+                self.button(
+                    "correction-debug",
+                    tr(if crate::post_edit::diagnostics::debug_enabled() {
+                        "关闭纠错调试悬浮窗"
+                    } else {
+                        "打开纠错调试悬浮窗"
+                    }),
+                    || Event::ToggleCorrectionDebug,
+                )
+                .ghost()
+                .compact(),
+            )
             .when_some(warning, |d, warning| {
                 d.child(
                     div()
