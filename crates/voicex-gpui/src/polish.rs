@@ -60,6 +60,7 @@ pub struct Preferences {
     pub translation: bool,
     pub translation_prompt: String,
     pub context: bool,
+    pub learning: bool,
     pub prompt: String,
 }
 impl Profile {
@@ -120,6 +121,7 @@ impl From<&AppSettings> for Preferences {
             translation: settings.translation_enabled,
             translation_prompt: settings.translation_prompt_template.clone(),
             context: settings.enable_llm_history_context,
+            learning: settings.enable_correction_learning,
             prompt: settings.llm_prompt_template.clone(),
         }
     }
@@ -167,6 +169,7 @@ pub struct Change {
     pub translation: bool,
     pub translation_prompt: String,
     pub context: bool,
+    pub learning: bool,
     pub prompt: String,
 }
 
@@ -342,6 +345,7 @@ impl Change {
         s.translation_prompt_template = self.translation_prompt;
         s.enable_llm_correction = self.enabled;
         s.enable_llm_history_context = self.context;
+        s.enable_correction_learning = self.learning;
         s.llm_prompt_template = self.prompt;
         Ok(())
     }
@@ -571,6 +575,7 @@ mod tests {
             translation: false,
             translation_prompt: "仅翻译".into(),
             context: false,
+            learning: false,
             prompt: "测试".into(),
         }
     }

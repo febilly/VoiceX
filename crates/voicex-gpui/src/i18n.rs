@@ -35,6 +35,8 @@ macro_rules! tr_format {
 #[rustfmt::skip]
 pub fn tr(text: &str) -> &str {
     match text {
+        "从输入后修改中学习" => if english() { "Learn from post-dictation edits" } else { text },
+        "需开启修改记录。仅将当前应用的疑似纠错词对和重复出现的热词发送给已配置的模型。" => if english() { "Requires edit records. Sends only suspected correction pairs and repeated hotwords from the current app to your configured models." } else { text },
         "请在「通用」为 VoiceX Lab 开启输入监控" if crate::profile::DAILY => if english() { "Allow Input Monitoring for VoiceX under General" } else { "请在「通用」为 VoiceX 开启输入监控" },
         "请在「通用」为 VoiceX Lab 开启辅助功能" if crate::profile::DAILY => if english() { "Grant VoiceX Accessibility access under General" } else { "请在「通用」为 VoiceX 开启辅助功能" },
         "登录系统后在后台启动 VoiceX Lab，不打开主窗口。" if crate::profile::DAILY => if english() { "Start VoiceX in the background at login without opening the window." } else { "登录系统后在后台启动 VoiceX，不打开主窗口。" },

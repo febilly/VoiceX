@@ -240,7 +240,39 @@ fn recognize(
     }
     Ok(engine.as_mut().unwrap().recognize(audio, cancel)?)
 }
-use voicex_core::settings::AppSettings;
+use voicex_core::{post_edit::learning, settings::AppSettings};
+
+fn correction_memories(db: &Database, settings: &AppSettings) -> Vec<learning::Memory> {
+    if !settings.enable_correction_learning {
+        return vec![];
+    }
+    let Some(app) = crate::foreground_app::detect_foreground_app(&output::MainThread)
+        .ok()
+        .and_then(|app| app.to_target_app_identity())
+        .filter(|app| !app.is_self)
+    else {
+        return vec![];
+    };
+    learning::recall(db, &app.platform, &app.app_key)
+}
+
+// Only the session copy gets learned vocabulary. In particular, don't
+// overwrite an explicitly configured Qwen cloud vocabulary with inline words.
+fn learned_asr_settings(db: &Database, settings: &AppSettings) -> Option<AppSettings> {
+    if !settings.enable_correction_learning
+        || (settings.asr_provider_type == "qwen"
+            && !settings.qwen_asr_vocabulary_id.trim().is_empty())
+    {
+        return None;
+    }
+    let memories = correction_memories(db, settings);
+    if !memories.iter().any(|m| m.count >= 2) {
+        return None;
+    }
+    let mut session = settings.clone();
+    learning::append_hotwords(&mut session.dictionary_text, &memories);
+    Some(session)
+}
 
 // Keep one ordered processor for model generations, correction and injection.
 // It never owns a DB connection. A slow provider cannot hold up preference,
@@ -248,7 +280,7 @@ use voicex_core::settings::AppSettings;
 enum Process {
     Settings(Box<AppSettings>),
     Warm(u64),
-    Recognize(Turn, Input, Vec<String>),
+    Recognize(Turn, Input, Vec<String>, Vec<learning::Memory>),
     Deliver(u64, Box<HistoryRecord>, Cancel),
 }
 
@@ -283,7 +315,7 @@ fn process(
                 let result = output::deliver(id, &mut row, cancel, &(&settings).into());
                 send(Event::Delivered(id, row, result));
             }
-            Ok(Process::Recognize(turn, input, context)) => {
+            Ok(Process::Recognize(turn, input, context, memories)) => {
                 let id = turn.id;
                 let cancel = &turn.cancel;
                 if cancel.is_cancelled() {
@@ -300,10 +332,19 @@ fn process(
                 match result {
                     Ok(mut row) => {
                         trace::mark(id, "asr_result");
+                        let hint = learning::prompt_for(&memories, &row.text);
+                        let mut session_settings;
+                        let correction_settings = if hint.is_empty() {
+                            &settings
+                        } else {
+                            session_settings = settings.clone();
+                            session_settings.llm_prompt_template.push_str(&hint);
+                            &session_settings
+                        };
                         let result = polisher.process_with_context(
                             &turn,
                             |_| context,
-                            &settings,
+                            correction_settings,
                             &mut row,
                             |text| {
                                 send(Event::Correcting(id, text.to_owned()));
@@ -608,10 +649,28 @@ pub fn worker(
                     }
                 }
                 Job::Batch(request) => {
-                    request.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
+                    let learned = db
+                        .as_ref()
+                        .ok()
+                        .zip(prefs.as_ref().ok())
+                        .and_then(|(db, settings)| learned_asr_settings(db, settings));
+                    request.start(
+                        bus.clone(),
+                        learned.as_ref().or(prefs.as_ref().ok()),
+                        db.as_ref().ok(),
+                    );
                 }
                 Job::Stream(connection) => {
-                    connection.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
+                    let learned = db
+                        .as_ref()
+                        .ok()
+                        .zip(prefs.as_ref().ok())
+                        .and_then(|(db, settings)| learned_asr_settings(db, settings));
+                    connection.start(
+                        bus.clone(),
+                        learned.as_ref().or(prefs.as_ref().ok()),
+                        db.as_ref().ok(),
+                    );
                 }
                 Job::Warm(id, prewarm) => {
                     if let Ok(settings) = &prefs {
@@ -644,8 +703,15 @@ pub fn worker(
                     } else {
                         vec![]
                     };
+                    let memories = if turn.intent == crate::ProcessingIntent::Assistant
+                        && settings.enable_llm_correction
+                    {
+                        correction_memories(db, settings)
+                    } else {
+                        vec![]
+                    };
                     if pipeline
-                        .send(Process::Recognize(turn, input, context))
+                        .send(Process::Recognize(turn, input, context, memories))
                         .is_err()
                     {
                         send(Event::Failed(id, tr("无法读取听写设置").into()));

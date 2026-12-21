@@ -251,6 +251,7 @@ pub struct AppSettings {
     pub llm_prompt_template: String,
     pub translation_prompt_template: String,
     pub enable_llm_history_context: bool,
+    pub enable_correction_learning: bool,
     pub translation_enabled: bool,
     pub translation_trigger_mode: String, // "double_tap" | "off"
     pub translation_target_language: String, // "en"
@@ -643,6 +644,7 @@ impl Default for AppSettings {
             llm_prompt_template: DEFAULT_PROMPTS["assistant"]["zh"].to_string(),
             translation_prompt_template: DEFAULT_PROMPTS["translation"]["zh"].to_string(),
             enable_llm_history_context: false,
+            enable_correction_learning: false,
             translation_enabled: true,
             translation_trigger_mode: "double_tap".to_string(),
             translation_target_language: "en".to_string(),

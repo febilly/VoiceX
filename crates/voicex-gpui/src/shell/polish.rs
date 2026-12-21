@@ -310,6 +310,7 @@ pub(crate) struct Form {
     translation: bool,
     translation_prompt: Entity<TextareaState>,
     context: bool,
+    learning: bool,
     fields: Fields,
     prompt: Entity<TextareaState>,
 }
@@ -328,6 +329,7 @@ impl Form {
                     .default_value(p.translation_prompt.clone())
             }),
             context: p.context,
+            learning: p.learning,
             fields: Fields::new(&p.profiles[p.selected], w, cx),
             prompt: cx.new(|cx| {
                 TextareaState::new(w, cx)
@@ -397,6 +399,7 @@ impl Form {
             translation: self.translation && !self.fields.endpoint.forget_key,
             translation_prompt: self.translation_prompt.read(cx).value().to_string(),
             context: self.context,
+            learning: self.learning,
             prompt: self.prompt.read(cx).value().to_string(),
         }
     }
@@ -1062,6 +1065,13 @@ impl Shell {
                 tr("开启后会把近期听写记录作为纠错上下文发送给模型。"),
                 form.context,
                 |f, v| f.context = v,
+            ))
+            .child(toggle(
+                "correction-learning",
+                tr("从输入后修改中学习"),
+                tr("需开启修改记录。仅将当前应用的疑似纠错词对和重复出现的热词发送给已配置的模型。"),
+                form.learning,
+                |f, v| f.learning = v,
             ))
             .child(toggle(
                 "enable-translation",
