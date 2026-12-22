@@ -284,6 +284,16 @@ impl Observation {
         &self.tracker.baseline
     }
 
+    /// The latest successfully tracked range, which can still be unconfirmed.
+    pub fn tracked_text(&self) -> &str {
+        &self.last
+    }
+
+    /// The last stable evidence, not necessarily the latest input.
+    pub fn confirmed_text(&self) -> Option<&str> {
+        self.confirmed.as_ref().map(|sample| sample.text.as_str())
+    }
+
     pub fn edits(&self) -> NetEdits {
         self.confirmed.as_ref().map_or(self.last_edits, |s| s.edits)
     }

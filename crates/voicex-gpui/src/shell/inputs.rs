@@ -553,7 +553,7 @@ impl Shell {
                         ))
                         .child(picker),
                 )
-                .child(self.tracking_setting(locked, cx))
+                .child(self.tracking_setting(locked, true, cx))
                 .child(self.app_overrides(locked, cx)),
         )
     }

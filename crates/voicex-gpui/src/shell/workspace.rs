@@ -12,6 +12,7 @@ pub enum Page {
     #[default]
     Overview,
     Dictionary,
+    Corrections,
     Rules,
     History,
     General,
@@ -32,6 +33,7 @@ impl Page {
         match self {
             Self::Overview => tr("概览"),
             Self::Dictionary => tr("热词"),
+            Self::Corrections => tr("纠错记忆"),
             Self::Rules => tr("文本规则"),
             Self::History => tr("历史"),
             Self::General => tr("通用"),
@@ -316,6 +318,13 @@ impl Shell {
             )
             .into_any_element(),
             self.nav_item(
+                Page::Corrections.title(),
+                Some(Page::Corrections),
+                icons::BRAIN,
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(
                 Page::History.title(),
                 Some(Page::History),
                 icons::HISTORY,
@@ -463,6 +472,7 @@ impl Shell {
             Page::About => self.about(cx),
             _ if self.inputs.settings.is_none() => hint(cx, tr("正在读取设置…")),
             Page::Dictionary => self.dictionary_section(locked, w, cx),
+            Page::Corrections => self.correction_section(locked, w, cx),
             Page::Rules => self.rules_section(locked, w, cx),
             Page::Recognition => self.recognition_section(locked, w, cx),
             Page::Input => column

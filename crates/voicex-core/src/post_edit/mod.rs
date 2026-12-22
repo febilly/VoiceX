@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::time::Instant;
 
 pub mod diff;
+pub mod learning;
 pub mod observation;
 pub mod range;
 

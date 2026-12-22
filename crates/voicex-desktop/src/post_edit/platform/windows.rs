@@ -5,12 +5,14 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{VT_BOOL, VT_UNKNOWN, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
-    IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationTextRange,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character, UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
+    IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationTextPattern2,
+    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, TextUnit_Character,
+    UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
     UIA_DocumentControlTypeId as UIA_DOCUMENT_CONTROL_TYPE_ID,
     UIA_EditControlTypeId as UIA_EDIT_CONTROL_TYPE_ID, UIA_IsReadOnlyAttributeId,
-    UIA_TextControlTypeId, UIA_TextEditPatternId, UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_TextControlTypeId, UIA_TextEditPatternId, UIA_TextPattern2Id, UIA_TextPatternId,
+    UIA_ValuePatternId,
 };
 use windows::core::{BSTR, Interface};
 
@@ -176,31 +178,39 @@ impl NativeReader {
             unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
                 .map_err(native)?;
         let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
-        let window = self.window.as_ref().ok_or(ReadError::TargetChanged)?;
-        // Keep true document edges attached, including a degenerate empty
-        // field before injection. Clipped interior edges stay native anchors.
-        unsafe {
-            if !self.clipped_edges.0 {
-                window
-                    .MoveEndpointByRange(
-                        TextPatternRangeEndpoint_Start,
-                        &document,
-                        TextPatternRangeEndpoint_Start,
-                    )
-                    .map_err(native)?;
+        // For a complete, previously bounded editor the stable identity is
+        // the focused control, not a COM text range. Chromium can replace its
+        // text nodes on every edit; a retained range can then refer to detached
+        // nodes even when the editor is still focused. Reacquire its document
+        // range. For a clipped window, keep the original interior anchors and
+        // guards; never silently follow the caret into unrelated text.
+        let window = if self.clipped_edges == (false, false) {
+            &document
+        } else {
+            let window = self.window.as_ref().ok_or(ReadError::TargetChanged)?;
+            unsafe {
+                if !self.clipped_edges.0 {
+                    window
+                        .MoveEndpointByRange(
+                            TextPatternRangeEndpoint_Start,
+                            &document,
+                            TextPatternRangeEndpoint_Start,
+                        )
+                        .map_err(native)?;
+                }
+                if !self.clipped_edges.1 {
+                    window
+                        .MoveEndpointByRange(
+                            TextPatternRangeEndpoint_End,
+                            &document,
+                            TextPatternRangeEndpoint_End,
+                        )
+                        .map_err(native)?;
+                }
             }
-            if !self.clipped_edges.1 {
-                window
-                    .MoveEndpointByRange(
-                        TextPatternRangeEndpoint_End,
-                        &document,
-                        TextPatternRangeEndpoint_End,
-                    )
-                    .map_err(native)?;
-            }
-        }
-        // Read the retained local range, never the whole document or an
-        // unbounded prefix from its beginning. UIA owns range endpoint updates.
+            window
+        };
+        // Both whole and clipped fields retain the same bounded read limit.
         let text = bounded_text(
             unsafe { window.GetText((MAX_UNITS + 1) as i32) }
                 .map_err(native)?
@@ -219,12 +229,8 @@ impl NativeReader {
         {
             return Err(ReadError::WindowChanged);
         }
-        let selections = unsafe { pattern.GetSelection() }.map_err(native)?;
-        if unsafe { selections.Length() }.map_err(native)? != 1 {
-            return Err(ReadError::Unsupported);
-        }
-        let selected = unsafe { selections.GetElement(0) }.map_err(native)?;
-        if unsafe {
+        let selected = selected_range(element, &pattern)?;
+        let before_start = unsafe {
             selected.CompareEndpoints(
                 TextPatternRangeEndpoint_Start,
                 window,
@@ -232,52 +238,52 @@ impl NativeReader {
             )
         }
         .map_err(native)?
-            < 0
-            || unsafe {
-                selected.CompareEndpoints(
-                    TextPatternRangeEndpoint_End,
-                    window,
-                    TextPatternRangeEndpoint_End,
-                )
+            < 0;
+        let after_end = unsafe {
+            selected.CompareEndpoints(
+                TextPatternRangeEndpoint_End,
+                window,
+                TextPatternRangeEndpoint_End,
+            )
+        }
+        .map_err(native)?
+            > 0;
+        let (start_text, end_text) = if before_start || after_end {
+            if self.clipped_edges != (false, false) {
+                return Err(ReadError::WindowChanged);
             }
-            .map_err(native)?
-                > 0
-        {
-            return Err(ReadError::WindowChanged);
-        }
-        let prefix_start = unsafe { window.Clone() }.map_err(native)?;
-        unsafe {
-            prefix_start.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
+            let prefix = verified_boundary_caret(
+                automation,
+                element,
+                window,
                 &selected,
-                TextPatternRangeEndpoint_Start,
+                &text,
+                before_start,
+                after_end,
+            )?;
+            (prefix.clone(), prefix)
+        } else {
+            (
+                selection_prefix(window, &selected, TextPatternRangeEndpoint_Start, &text)?,
+                selection_prefix(window, &selected, TextPatternRangeEndpoint_End, &text)?,
             )
-        }
-        .map_err(native)?;
-        let prefix_end = unsafe { window.Clone() }.map_err(native)?;
-        unsafe {
-            prefix_end.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
-                &selected,
-                TextPatternRangeEndpoint_End,
-            )
-        }
-        .map_err(native)?;
-        let start_text = bounded_text(
-            unsafe { prefix_start.GetText((MAX_UNITS + 1) as i32) }
-                .map_err(native)?
-                .to_string(),
-        )?;
-        let end_text = bounded_text(
-            unsafe { prefix_end.GetText((MAX_UNITS + 1) as i32) }
-                .map_err(native)?
-                .to_string(),
-        )?;
+        };
         if !text.starts_with(&start_text)
             || !text.starts_with(&end_text)
             || !end_text.starts_with(&start_text)
         {
-            return Err(ReadError::TargetChanged);
+            // A provider can change the document between two range reads.
+            // Leave this sample unresolved; the next read still checks focus
+            // and editability and uses the same control identity.
+            return Err(ReadError::WindowChanged);
+        }
+        if self.clipped_edges == (false, false)
+            && unsafe { window.GetText((MAX_UNITS + 1) as i32) }
+                .map_err(native)?
+                .to_string()
+                != text
+        {
+            return Err(ReadError::WindowChanged);
         }
         self.guards
             .check(&text, self.clipped_edges.0, self.clipped_edges.1)?;
@@ -393,6 +399,180 @@ fn read_only_attribute(
     Ok(attribute)
 }
 
+/// Use an actively focused caret only if UIA reports no selected ranges.
+fn selected_range(
+    element: &IUIAutomationElement,
+    pattern: &IUIAutomationTextPattern,
+) -> Result<IUIAutomationTextRange, ReadError> {
+    let selections = unsafe { pattern.GetSelection() }.map_err(native)?;
+    match unsafe { selections.Length() }.map_err(native)? {
+        1 => unsafe { selections.GetElement(0) }.map_err(native),
+        0 => {
+            let pattern = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
+            }
+            .map_err(|_| ReadError::SelectionUnavailable)?;
+            let mut active = Default::default();
+            let caret = unsafe { pattern.GetCaretRange(&mut active) }.map_err(native)?;
+            if !active.as_bool() {
+                return Err(ReadError::SelectionUnavailable);
+            }
+            let length = unsafe {
+                caret.CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &caret,
+                    TextPatternRangeEndpoint_End,
+                )
+            }
+            .map_err(native)?;
+            if length != 0 {
+                return Err(ReadError::SelectionUnavailable);
+            }
+            Ok(caret)
+        }
+        _ => Err(ReadError::MultipleSelections),
+    }
+}
+
+/// Endpoint equality is stronger evidence than the text a provider happens
+/// to return for an empty prefix. Read an interior prefix only when needed.
+fn selection_prefix(
+    window: &IUIAutomationTextRange,
+    selected: &IUIAutomationTextRange,
+    endpoint: windows::Win32::UI::Accessibility::TextPatternRangeEndpoint,
+    text: &str,
+) -> Result<String, ReadError> {
+    if unsafe { selected.CompareEndpoints(endpoint, window, TextPatternRangeEndpoint_Start) }
+        .map_err(native)?
+        == 0
+    {
+        return Ok(String::new());
+    }
+    if unsafe { selected.CompareEndpoints(endpoint, window, TextPatternRangeEndpoint_End) }
+        .map_err(native)?
+        == 0
+    {
+        return Ok(text.to_owned());
+    }
+    let prefix = unsafe { window.Clone() }.map_err(native)?;
+    unsafe { prefix.MoveEndpointByRange(TextPatternRangeEndpoint_End, selected, endpoint) }
+        .map_err(native)?;
+    bounded_text(
+        unsafe { prefix.GetText((MAX_UNITS + 1) as i32) }
+            .map_err(native)?
+            .to_string(),
+    )
+}
+
+/// A renderer may represent the last caret as an accessibility-tree position
+/// just beyond the editor's DocumentRange, even though the caret is in the
+/// editor. Only accept the anomaly for a collapsed selection whose enclosing
+/// element belongs to this editor and whose value/text partition agrees.
+fn range_in_editor(
+    automation: &IUIAutomation,
+    element: &IUIAutomationElement,
+    range: &IUIAutomationTextRange,
+) -> Result<bool, ReadError> {
+    let mut current = unsafe { range.GetEnclosingElement() }.map_err(native)?;
+    let pid = unsafe { element.CurrentProcessId() }.map_err(native)?;
+    let walker = unsafe { automation.RawViewWalker() }.map_err(native)?;
+    for _ in 0..8 {
+        if unsafe { current.CurrentProcessId() }.map_err(native)? != pid {
+            return Ok(false);
+        }
+        check_not_password(&current)?;
+        if unsafe { automation.CompareElements(&current, element) }
+            .map_err(native)?
+            .as_bool()
+        {
+            return Ok(true);
+        }
+        let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+            return Ok(false);
+        };
+        current = parent;
+    }
+    Ok(false)
+}
+
+fn boundary_prefix<'a>(
+    text: &'a str,
+    value: &str,
+    prefix: &str,
+    suffix: &str,
+    before_start: bool,
+    after_end: bool,
+) -> Option<&'a str> {
+    if value != text {
+        return None;
+    }
+    match (before_start, after_end) {
+        (true, false) if prefix.is_empty() && suffix == text => Some(""),
+        (false, true) if prefix == text && suffix.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+fn verified_boundary_caret(
+    automation: &IUIAutomation,
+    element: &IUIAutomationElement,
+    window: &IUIAutomationTextRange,
+    selected: &IUIAutomationTextRange,
+    text: &str,
+    before_start: bool,
+    after_end: bool,
+) -> Result<String, ReadError> {
+    if before_start == after_end
+        || unsafe {
+            selected.CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                selected,
+                TextPatternRangeEndpoint_End,
+            )
+        }
+        .map_err(native)?
+            != 0
+        || !range_in_editor(automation, element, selected)?
+    {
+        return Err(ReadError::WindowChanged);
+    }
+    let value = read_value_pattern(element)?;
+    if value != text {
+        return Err(ReadError::WindowChanged);
+    }
+    let prefix = unsafe { window.Clone() }.map_err(native)?;
+    let suffix = unsafe { window.Clone() }.map_err(native)?;
+    unsafe {
+        prefix
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                selected,
+                TextPatternRangeEndpoint_Start,
+            )
+            .map_err(native)?;
+        suffix
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_Start,
+                selected,
+                TextPatternRangeEndpoint_End,
+            )
+            .map_err(native)?;
+    }
+    let prefix = bounded_text(
+        unsafe { prefix.GetText((MAX_UNITS + 1) as i32) }
+            .map_err(native)?
+            .to_string(),
+    )?;
+    let suffix = bounded_text(
+        unsafe { suffix.GetText((MAX_UNITS + 1) as i32) }
+            .map_err(native)?
+            .to_string(),
+    )?;
+    boundary_prefix(text, &value, &prefix, &suffix, before_start, after_end)
+        .map(str::to_owned)
+        .ok_or(ReadError::WindowChanged)
+}
+
 fn local_window(
     element: &IUIAutomationElement,
     lookbehind: usize,
@@ -400,11 +580,18 @@ fn local_window(
     let pattern =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
             .map_err(native)?;
-    let selections = unsafe { pattern.GetSelection() }.map_err(native)?;
-    if unsafe { selections.Length() }.map_err(native)? != 1 {
-        return Err(ReadError::Unsupported);
+    let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+    // Chromium's character-unit movement can cross an input's accessibility
+    // subtree into unrelated page controls. A field fitting either context
+    // limit can be read directly without moving the selection at all.
+    let whole_limit = lookbehind.min(CONTEXT_UNITS);
+    let whole_text = unsafe { document.GetText((whole_limit + 1) as i32) }
+        .map_err(native)?
+        .to_string();
+    if whole_text.encode_utf16().count() <= whole_limit {
+        return Ok((document, (false, false)));
     }
-    let selected = unsafe { selections.GetElement(0) }.map_err(native)?;
+    let selected = selected_range(element, &pattern)?;
     let window = unsafe { selected.Clone() }.map_err(native)?;
     let lookbehind = i32::try_from(lookbehind).map_err(|_| ReadError::TooLarge)?;
     unsafe {
@@ -423,7 +610,18 @@ fn local_window(
             )
             .map_err(native)?;
     }
-    let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+    // Larger editors still retain bounded interior anchors. Clamp movements
+    // that crossed either document edge before reading any window text.
+    for (endpoint, outside_sign) in [
+        (TextPatternRangeEndpoint_Start, -1),
+        (TextPatternRangeEndpoint_End, 1),
+    ] {
+        let comparison =
+            unsafe { window.CompareEndpoints(endpoint, &document, endpoint) }.map_err(native)?;
+        if comparison.signum() == outside_sign {
+            unsafe { window.MoveEndpointByRange(endpoint, &document, endpoint) }.map_err(native)?;
+        }
+    }
     let clipped_edges = (
         unsafe {
             window.CompareEndpoints(
@@ -486,7 +684,17 @@ fn same_focus(automation: &IUIAutomation, element: &IUIAutomationElement) -> Res
     if unsafe { focused.CurrentProcessId() }.map_err(native)? as u32 != expected_pid {
         return Err(ReadError::TargetChanged);
     }
-    let resolved = resolve_editable_focus(automation, focused, expected_pid)?;
+    let resolved = match resolve_editable_focus(automation, focused, expected_pid) {
+        Err(
+            ReadError::ControlTypeUnsupported
+            | ReadError::ControlNotFocusable
+            | ReadError::ControlReadOnly
+            | ReadError::EditablePatternMissing
+            | ReadError::ComboTextPatternMissing
+            | ReadError::DocumentEditabilityUnknown,
+        ) => return Err(ReadError::TargetChanged),
+        result => result?,
+    };
     if !unsafe { automation.CompareElements(element, &resolved) }
         .map_err(native)?
         .as_bool()
@@ -513,13 +721,14 @@ fn resolve_editable_focus(
     expected_pid: u32,
 ) -> Result<IUIAutomationElement, ReadError> {
     check_not_password(&element)?;
-    if check_control(automation, &element).is_ok() {
-        return Ok(element);
-    }
+    let error = match check_control(automation, &element) {
+        Ok(()) => return Ok(element),
+        Err(error) => error,
+    };
     // Only climb from inline text leaves inside rich editors, never from
     // buttons, links, list items, or arbitrary page controls.
     if unsafe { element.CurrentControlType() }.map_err(native)? != UIA_TextControlTypeId {
-        return Ok(element);
+        return Err(error);
     }
     let walker = unsafe { automation.ControlViewWalker() }.map_err(native)?;
     let mut current = element.clone();
@@ -531,12 +740,13 @@ fn resolve_editable_focus(
             break;
         }
         check_not_password(&parent)?;
-        if check_control(automation, &parent).is_ok() {
-            return Ok(parent);
+        match check_control(automation, &parent) {
+            Ok(()) => return Ok(parent),
+            Err(ReadError::ControlTypeUnsupported) => current = parent,
+            Err(error) => return Err(error),
         }
-        current = parent;
     }
-    Ok(element)
+    Err(error)
 }
 
 fn value_pattern_writable(element: &IUIAutomationElement) -> Result<Option<bool>, ReadError> {
@@ -554,12 +764,12 @@ fn value_pattern_writable(element: &IUIAutomationElement) -> Result<Option<bool>
 fn read_value_pattern(element: &IUIAutomationElement) -> Result<String, ReadError> {
     let pattern =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
-            .map_err(|_| ReadError::Unsupported)?;
+            .map_err(|_| ReadError::EditablePatternMissing)?;
     if unsafe { pattern.CurrentIsReadOnly() }
         .map_err(native)?
         .as_bool()
     {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlReadOnly);
     }
     let value = unsafe { pattern.CurrentValue() }
         .map_err(native)?
@@ -574,33 +784,60 @@ fn check_editable(
 ) -> Result<(), ReadError> {
     let value_writable = value_pattern_writable(element)?;
     if value_writable == Some(false) {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlReadOnly);
     }
-    let text_read_only =
-        match unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
-        {
-            Ok(pattern) => {
-                let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
-                Some(read_only_attribute(automation, &document)?)
-            }
-            Err(_) => None,
-        };
-    if text_read_only == Some(ReadOnly::Yes) {
-        return Err(ReadError::Unsupported);
+    let pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }.ok();
+    let text_read_only = pattern
+        .as_ref()
+        .map(|pattern| {
+            let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+            read_only_attribute(automation, &document)
+        })
+        .transpose()?;
+    let result = editable_evidence(control_type, value_writable, text_read_only, None);
+    if result != Err(ReadError::DocumentEditabilityUnknown) {
+        return result;
+    }
+    // Some rich editors expose mixed editability for the whole document.
+    // Accept only explicit writable evidence at the focused selection/caret.
+    let Some(pattern) = pattern.as_ref() else {
+        return result;
+    };
+    let selected = selected_range(element, pattern)?;
+    let selection = read_only_attribute(automation, &selected)?;
+    editable_evidence(
+        control_type,
+        value_writable,
+        text_read_only,
+        Some(selection),
+    )
+}
+
+fn editable_evidence(
+    control_type: windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID,
+    value_writable: Option<bool>,
+    document: Option<ReadOnly>,
+    selection: Option<ReadOnly>,
+) -> Result<(), ReadError> {
+    if value_writable == Some(false) || document == Some(ReadOnly::Yes) {
+        return Err(ReadError::ControlReadOnly);
     }
     match control_type {
-        // Non-text dropdowns (<select> / CBS_DROPDOWNLIST) only expose
-        // ValuePattern; require TextPattern on ComboBox controls.
-        UIA_COMBO_BOX_CONTROL_TYPE_ID if text_read_only.is_none() => Err(ReadError::Unsupported),
-        // Whole-page web Document roots expose TextPattern + IsKeyboardFocusable;
-        // require positive evidence of editability for Document controls.
-        UIA_DOCUMENT_CONTROL_TYPE_ID
-            if text_read_only != Some(ReadOnly::No) && value_writable != Some(true) =>
-        {
-            Err(ReadError::Unsupported)
+        // Non-text dropdowns only expose ValuePattern.
+        UIA_COMBO_BOX_CONTROL_TYPE_ID if document.is_none() => {
+            Err(ReadError::ComboTextPatternMissing)
         }
-        _ if text_read_only.is_none() && value_writable != Some(true) => {
-            Err(ReadError::Unsupported)
+        // Web page roots may appear focusable. Require positive editability.
+        UIA_DOCUMENT_CONTROL_TYPE_ID
+            if document != Some(ReadOnly::No)
+                && value_writable != Some(true)
+                && selection != Some(ReadOnly::No) =>
+        {
+            Err(ReadError::DocumentEditabilityUnknown)
+        }
+        _ if document.is_none() && value_writable != Some(true) => {
+            Err(ReadError::EditablePatternMissing)
         }
         _ => Ok(()),
     }
@@ -616,13 +853,16 @@ fn check_control(
         control_type,
         UIA_EDIT_CONTROL_TYPE_ID | UIA_DOCUMENT_CONTROL_TYPE_ID | UIA_COMBO_BOX_CONTROL_TYPE_ID
     ) {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlTypeUnsupported);
     }
     if !unsafe { element.CurrentIsKeyboardFocusable() }
         .map_err(native)?
         .as_bool()
+        && !unsafe { element.CurrentHasKeyboardFocus() }
+            .map_err(native)?
+            .as_bool()
     {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlNotFocusable);
     }
     check_editable(automation, element, control_type)
 }
@@ -632,5 +872,78 @@ fn bounded_text(text: String) -> Result<String, ReadError> {
         Err(ReadError::TooLarge)
     } else {
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod browser_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anomalous_boundary_requires_exact_value_and_partition() {
+        assert_eq!(
+            boundary_prefix("前文", "前文", "前文", "", false, true),
+            Some("前文")
+        );
+        assert_eq!(
+            boundary_prefix("前文", "前文", "", "前文", true, false),
+            Some("")
+        );
+        for (value, prefix, suffix, before, after) in [
+            ("其他", "前文", "", false, true),
+            ("前文", "网页前文", "", false, true),
+            ("前文", "前", "文", false, true),
+            ("前文", "前文", "", true, true),
+            ("前文", "", "网页前文", true, false),
+        ] {
+            assert_eq!(
+                boundary_prefix("前文", value, prefix, suffix, before, after),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_document_requires_a_writable_selection() {
+        let document = UIA_DOCUMENT_CONTROL_TYPE_ID;
+        for selection in [
+            None,
+            Some(ReadOnly::Yes),
+            Some(ReadOnly::Mixed),
+            Some(ReadOnly::Unsupported),
+        ] {
+            assert_eq!(
+                editable_evidence(document, None, Some(ReadOnly::Mixed), selection),
+                Err(ReadError::DocumentEditabilityUnknown)
+            );
+        }
+        assert_eq!(
+            editable_evidence(document, None, Some(ReadOnly::Mixed), Some(ReadOnly::No)),
+            Ok(())
+        );
+        assert_eq!(
+            editable_evidence(
+                document,
+                Some(false),
+                Some(ReadOnly::Mixed),
+                Some(ReadOnly::No)
+            ),
+            Err(ReadError::ControlReadOnly)
+        );
+        assert_eq!(
+            editable_evidence(document, None, Some(ReadOnly::Yes), Some(ReadOnly::No)),
+            Err(ReadError::ControlReadOnly)
+        );
+        assert_eq!(
+            editable_evidence(UIA_COMBO_BOX_CONTROL_TYPE_ID, Some(true), None, None),
+            Err(ReadError::ComboTextPatternMissing)
+        );
+        assert_eq!(
+            editable_evidence(UIA_EDIT_CONTROL_TYPE_ID, None, None, None),
+            Err(ReadError::EditablePatternMissing)
+        );
     }
 }

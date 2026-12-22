@@ -377,7 +377,8 @@ fn establish_baseline(
             | ReadError::FieldCleared
             | ReadError::CompositionActive
             | ReadError::TooLarge
-            | ReadError::WindowChanged,
+            | ReadError::WindowChanged
+            | ReadError::SelectionUnavailable,
         )) => None,
         Ok(Err(error)) => return Err(BaselineFailure::read(worker, generation, error)),
         Err(_) => {
@@ -397,7 +398,14 @@ fn establish_baseline(
     }
     let verified_pre = pre.as_ref().is_some_and(|pre| pre.read_at <= started);
     let mut native_reads = 1;
-    for delay in [120, 300, 700] {
+    let mut waiting_for_composition = false;
+    // A brief IME conversion can outlast our normal 700 ms baseline window.
+    // Extend the window only while the provider explicitly reports composition;
+    // never learn uncommitted text or relax the original anchor checks.
+    for delay in [120, 300, 700, 1200, 2000, 3000] {
+        if delay > 700 && !waiting_for_composition {
+            break;
+        }
         if !wait_until(
             worker,
             generation,
@@ -425,21 +433,35 @@ fn establish_baseline(
                 READ_TIMEOUT,
             )
         };
+        let read = match read {
+            Ok(snapshot) if snapshot.composition == super::platform::CompositionState::Active => {
+                Err(ReadError::CompositionActive)
+            }
+            other => other,
+        };
+        waiting_for_composition = matches!(read, Err(ReadError::CompositionActive));
         let after = match read {
             Ok(snapshot) => snapshot,
+            Err(ReadError::CompositionActive) if delay < 3000 => {
+                diagnostics::publish(
+                    attempt,
+                    Status::Verifying,
+                    Reason::CompositionActive,
+                    None,
+                    None,
+                );
+                continue;
+            }
             Err(
                 ReadError::NoValue
                 | ReadError::FieldCleared
-                | ReadError::CompositionActive
-                | ReadError::WindowChanged,
+                | ReadError::WindowChanged
+                | ReadError::SelectionUnavailable,
             ) if delay < 700 => continue,
             Err(error) => return Err(BaselineFailure::read(worker, generation, error)),
         };
         if !current(worker, generation, attempt) {
             return Err(BaselineFailure::new(generation, Reason::Interrupted));
-        }
-        if after.composition == super::platform::CompositionState::Active {
-            continue;
         }
         let tracker = if verified_pre {
             RangeTracker::from_before_after(
@@ -455,8 +477,10 @@ fn establish_baseline(
                 super::range::RangeEvidence::BeforeAfterVerified => "before_after_verified",
                 _ => "post_anchored",
             };
+            let observation = Observation::new(generation, tracker, after.read_at);
+            diagnostics::debug_sample(attempt, Some(&after.text), &observation, None);
             return Ok(Baseline {
-                observation: Observation::new(generation, tracker, after.read_at),
+                observation,
                 at: after.read_at,
                 strategy: if after.event_driven {
                     "event_with_polling"
@@ -629,6 +653,12 @@ fn observe(
         let snapshot = match read {
             Ok(snapshot) => snapshot,
             Err(ReadError::FieldCleared) => {
+                diagnostics::debug_sample(
+                    attempt,
+                    Some(""),
+                    observation,
+                    Some(Reason::FieldCleared),
+                );
                 return Completion::cached(observation, generation, EndReason::FieldCleared);
             }
             // Chromium editors briefly report no value while they re-render
@@ -637,9 +667,17 @@ fn observe(
             Err(
                 error @ (ReadError::CompositionActive
                 | ReadError::WindowChanged
-                | ReadError::NoValue),
+                | ReadError::NoValue
+                | ReadError::SelectionUnavailable),
             ) => {
                 observation.unresolved_input();
+                let issue = match error {
+                    ReadError::WindowChanged => Reason::NativeWindowChanged,
+                    ReadError::SelectionUnavailable => Reason::SelectionUnavailable,
+                    ReadError::NoValue => Reason::NoValue,
+                    _ => Reason::CompositionActive,
+                };
+                diagnostics::debug_sample(attempt, None, observation, Some(issue));
                 let can_retry_next_recording = stop_reason == Some(EndReason::NextRecording)
                     && error == ReadError::NoValue
                     && !retried_next_recording_no_value
@@ -651,16 +689,14 @@ fn observe(
                         generation,
                         stop_reason.unwrap_or(EndReason::Timeout),
                     );
-                    done.reason = match error {
-                        ReadError::WindowChanged => {
-                            if done.result.confirmed.is_none() {
-                                done.result.status = ObservationStatus::Ambiguous;
-                            }
-                            Reason::RangeAmbiguous
-                        }
-                        ReadError::NoValue => Reason::NoValue,
-                        _ => Reason::CompositionActive,
-                    };
+                    if matches!(
+                        error,
+                        ReadError::WindowChanged | ReadError::SelectionUnavailable
+                    ) && done.result.confirmed.is_none()
+                    {
+                        done.result.status = ObservationStatus::Ambiguous;
+                    }
+                    done.reason = issue;
                     return done;
                 }
                 if can_retry_next_recording {
@@ -673,6 +709,7 @@ fn observe(
             Err(error) => {
                 let mut done = Completion::cached(observation, generation, EndReason::ReadFailed);
                 let (_, reason, code) = error_details(error, true);
+                diagnostics::debug_sample(attempt, None, observation, Some(reason));
                 done.reason = reason;
                 done.code = code;
                 done.generation = error_generation(worker, generation, error).unwrap_or(generation);
@@ -713,6 +750,9 @@ fn observe(
                 | SampleError::ReadBudgetExceeded => (Reason::BudgetExceeded, false),
                 _ => (Reason::Interrupted, false),
             };
+            let raw = (!matches!(reason, Reason::TargetChanged | Reason::Interrupted))
+                .then_some(snapshot.text.as_str());
+            diagnostics::debug_sample(attempt, raw, observation, Some(reason));
             if retryable && !terminal {
                 retry(false);
                 continue;
@@ -730,6 +770,7 @@ fn observe(
             }
             return done;
         }
+        diagnostics::debug_sample(attempt, Some(&snapshot.text), observation, None);
         if terminal {
             let result = observation.finish(stop_reason.unwrap_or(EndReason::Timeout));
             let reason = result_reason(&result);
@@ -977,6 +1018,16 @@ fn error_details(error: ReadError, has_baseline: bool) -> (Status, Reason, Optio
         ReadError::SecureInput => (partial, Reason::SecureInput, None),
         ReadError::SecurityUnknown => (partial, Reason::SecurityUnknown, None),
         ReadError::Unsupported => (partial, Reason::UnsupportedControl, None),
+        ReadError::ControlTypeUnsupported => (partial, Reason::ControlTypeUnsupported, None),
+        ReadError::ControlNotFocusable => (partial, Reason::ControlNotFocusable, None),
+        ReadError::ControlReadOnly => (partial, Reason::ControlReadOnly, None),
+        ReadError::EditablePatternMissing => (partial, Reason::EditablePatternMissing, None),
+        ReadError::ComboTextPatternMissing => (partial, Reason::ComboTextPatternMissing, None),
+        ReadError::DocumentEditabilityUnknown => {
+            (partial, Reason::DocumentEditabilityUnknown, None)
+        }
+        ReadError::SelectionUnavailable => (partial, Reason::SelectionUnavailable, None),
+        ReadError::MultipleSelections => (partial, Reason::MultipleSelections, None),
         ReadError::PermissionDenied => (partial, Reason::PermissionDenied, None),
         ReadError::TargetChanged => (
             if has_baseline {
@@ -998,7 +1049,7 @@ fn error_details(error: ReadError, has_baseline: bool) -> (Status, Reason, Optio
         ),
         ReadError::FieldCleared => (partial, Reason::FieldCleared, None),
         ReadError::TooLarge => (partial, Reason::TooLarge, None),
-        ReadError::WindowChanged => (Status::Ambiguous, Reason::RangeAmbiguous, None),
+        ReadError::WindowChanged => (Status::Ambiguous, Reason::NativeWindowChanged, None),
         ReadError::CompositionActive => (partial, Reason::CompositionActive, None),
         ReadError::TimedOut { .. } | ReadError::WorkerBusy => (
             if has_baseline {
@@ -1036,6 +1087,38 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    #[test]
+    fn distinguishes_native_capability_failures() {
+        for (error, reason) in [
+            (
+                ReadError::ControlTypeUnsupported,
+                Reason::ControlTypeUnsupported,
+            ),
+            (ReadError::ControlNotFocusable, Reason::ControlNotFocusable),
+            (ReadError::ControlReadOnly, Reason::ControlReadOnly),
+            (
+                ReadError::EditablePatternMissing,
+                Reason::EditablePatternMissing,
+            ),
+            (
+                ReadError::ComboTextPatternMissing,
+                Reason::ComboTextPatternMissing,
+            ),
+            (
+                ReadError::DocumentEditabilityUnknown,
+                Reason::DocumentEditabilityUnknown,
+            ),
+            (
+                ReadError::SelectionUnavailable,
+                Reason::SelectionUnavailable,
+            ),
+            (ReadError::MultipleSelections, Reason::MultipleSelections),
+        ] {
+            assert_eq!(error_details(error, false), (Status::Skipped, reason, None));
+            assert_eq!(error_details(error, true), (Status::Partial, reason, None));
+        }
+    }
+
     #[derive(Clone)]
     struct VirtualClock(Arc<Mutex<Instant>>);
     impl SessionClock for VirtualClock {
@@ -1061,6 +1144,7 @@ mod tests {
         NoValue,
         Composing,
         WindowChanged,
+        SelectionUnavailable,
         Cancel,
         Reinject,
         NextRecording(&'static str),
@@ -1125,6 +1209,7 @@ mod tests {
                 Step::NoValue => Err(ReadError::NoValue),
                 Step::Composing => Err(ReadError::CompositionActive),
                 Step::WindowChanged => Err(ReadError::WindowChanged),
+                Step::SelectionUnavailable => Err(ReadError::SelectionUnavailable),
                 Step::Cancel => {
                     *self.stop.lock().unwrap() = Some(EndReason::SessionCancelled);
                     cancel();
@@ -1292,6 +1377,129 @@ mod tests {
                 ));
             }
             assert_eq!(reframes.load(Ordering::SeqCst), 1);
+        }
+        diagnostics::set_enabled(false);
+    }
+
+    #[test]
+    fn missing_pre_caret_recovers_only_with_a_verified_post_anchor() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (text, expected) in [("支座返力", true), ("其他文字", false)] {
+            let start = Instant::now();
+            let clock = VirtualClock(Arc::new(Mutex::new(start)));
+            let reader = ScriptedReader {
+                clock: clock.clone(),
+                steps: [Step::SelectionUnavailable, Step::Text(text)].into(),
+                stop: Arc::new(Mutex::new(None)),
+                events: None,
+                last: None,
+            };
+            let worker = ObserverWorker::start_with(move || reader).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Err(ReadError::SelectionUnavailable)).unwrap();
+            let attempt = begin_attempt();
+            let result = establish_baseline(
+                &worker,
+                0,
+                attempt,
+                rx,
+                &Arc::new(Mutex::new(None)),
+                &receipt(start),
+                "支座返力",
+                &clock,
+            );
+            if expected {
+                let baseline = result.unwrap_or_else(|f| panic!("baseline failed: {:?}", f.reason));
+                assert_eq!(baseline.evidence, "post_anchored");
+                assert_eq!(baseline.observation.original_text(), "支座返力");
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(BaselineFailure {
+                        reason: Reason::BaselineTransformed,
+                        ..
+                    })
+                ));
+            }
+        }
+        diagnostics::set_enabled(false);
+    }
+
+    #[test]
+    fn initial_ime_composition_gets_bounded_retries_without_learning_uncommitted_text() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (steps, expected) in [
+            (
+                vec![
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Text("支座返力"),
+                ],
+                Some(true),
+            ),
+            (
+                vec![
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Text("其他文字"),
+                ],
+                Some(false),
+            ),
+            (vec![Step::Composing], None),
+        ] {
+            let start = Instant::now();
+            let clock = VirtualClock(Arc::new(Mutex::new(start)));
+            let reader = ScriptedReader {
+                clock: clock.clone(),
+                steps: steps.into(),
+                stop: Arc::new(Mutex::new(None)),
+                events: None,
+                last: None,
+            };
+            let worker = ObserverWorker::start_with(move || reader).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Err(ReadError::CompositionActive)).unwrap();
+            let attempt = begin_attempt();
+            let result = establish_baseline(
+                &worker,
+                0,
+                attempt,
+                rx,
+                &Arc::new(Mutex::new(None)),
+                &receipt(start),
+                "支座返力",
+                &clock,
+            );
+            match expected {
+                Some(true) => {
+                    let baseline =
+                        result.unwrap_or_else(|f| panic!("baseline failed: {:?}", f.reason));
+                    assert_eq!(baseline.evidence, "post_anchored");
+                    assert_eq!(baseline.observation.original_text(), "支座返力");
+                    assert_eq!(clock.now() - start, Duration::from_millis(1200));
+                }
+                Some(false) => assert!(matches!(
+                    result,
+                    Err(BaselineFailure {
+                        reason: Reason::BaselineTransformed,
+                        ..
+                    })
+                )),
+                None => {
+                    assert!(matches!(
+                        result,
+                        Err(BaselineFailure {
+                            reason: Reason::CompositionActive,
+                            ..
+                        })
+                    ));
+                    assert_eq!(clock.now() - start, Duration::from_millis(3000));
+                }
+            }
         }
         diagnostics::set_enabled(false);
     }
@@ -1575,7 +1783,11 @@ mod tests {
     fn persistent_ambiguity_preserves_a_stable_correction_as_partial() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
-        for unresolved in [Step::Text("支座反力继续写"), Step::WindowChanged] {
+        for unresolved in [
+            Step::Text("支座反力继续写"),
+            Step::WindowChanged,
+            Step::SelectionUnavailable,
+        ] {
             let mut steps = vec![
                 Step::Text("支座返力"),
                 Step::Text("支座反力"),
@@ -1587,7 +1799,12 @@ mod tests {
             assert!(record.stable && !record.complete && record.has_newer_unconfirmed_input);
             let status = diagnostics::snapshot();
             assert_eq!(status.status, Status::Partial);
-            assert_eq!(status.reason, Reason::RangeAmbiguous);
+            let reason = match unresolved {
+                Step::WindowChanged => Reason::NativeWindowChanged,
+                Step::SelectionUnavailable => Reason::SelectionUnavailable,
+                _ => Reason::RangeAmbiguous,
+            };
+            assert_eq!(status.reason, reason);
         }
         diagnostics::set_enabled(false);
     }
@@ -1598,6 +1815,7 @@ mod tests {
         for middle in [
             Step::Composing,
             Step::WindowChanged,
+            Step::SelectionUnavailable,
             Step::NoValue,
             Step::Text("支座返fan"),
         ] {
