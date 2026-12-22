@@ -255,6 +255,10 @@ fn describe_fixture_ranges(element: &IUIAutomationElement, reader: &NativeReader
             continue;
         };
         println!(
+            "fixture {source} range in editor: {:?}",
+            range_in_editor(reader.automation.as_ref().unwrap(), element, &range)
+        );
+        println!(
             "fixture {source} text: {:?}, collapse comparison: {:?}",
             read(&range),
             unsafe {

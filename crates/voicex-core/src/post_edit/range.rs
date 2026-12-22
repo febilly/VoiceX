@@ -121,6 +121,17 @@ impl RangeTracker {
             &before.text[end..]
         );
         if expected != after.text {
+            // Empty rich-text fields can expose a single layout line break
+            // which disappears on typing. Use post-anchored evidence only
+            // when nothing but the exact injection remains and its caret is
+            // verified. Never ignore other nonempty pre-injection text.
+            if matches!(before.text, "\n" | "\r\n")
+                && selection.start == selection.end
+                && after.text == injected
+            {
+                return Self::from_post_anchored(after, injected)
+                    .map_err(|_| RangeError::BaselineTransformed);
+            }
             return Err(RangeError::BaselineTransformed);
         }
         if !grapheme_boundary(after.text, start)
@@ -401,6 +412,30 @@ mod tests {
             RangeTracker::from_before_after(&before, &other, "x"),
             Err(RangeError::TargetChanged)
         ));
+    }
+
+    #[test]
+    fn disappearing_empty_line_requires_exact_post_anchor() {
+        let tracker =
+            RangeTracker::from_before_after(&snap("\n", 1..1), &snap("返力", 2..2), "返力")
+                .unwrap();
+        assert_eq!(tracker.evidence, RangeEvidence::PostAnchored);
+        assert_eq!(tracker.slice(&snap("反力", 2..2)), Ok("反力"));
+        assert_eq!(
+            tracker.slice(&snap("反力续写", 4..4)),
+            Err(RangeError::Ambiguous)
+        );
+        for (before, after) in [
+            (snap("原\n", 2..2), snap("返力", 2..2)),
+            (snap("\n", 1..1), snap("返力", 1..1)),
+            (snap("\n", 1..1), snap("返力其他", 4..4)),
+            (snap(" ", 1..1), snap("返力", 2..2)),
+        ] {
+            assert!(matches!(
+                RangeTracker::from_before_after(&before, &after, "返力"),
+                Err(RangeError::BaselineTransformed)
+            ));
+        }
     }
 
     #[test]

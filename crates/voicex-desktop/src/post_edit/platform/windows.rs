@@ -230,7 +230,7 @@ impl NativeReader {
             return Err(ReadError::WindowChanged);
         }
         let selected = selected_range(element, &pattern)?;
-        if unsafe {
+        let before_start = unsafe {
             selected.CompareEndpoints(
                 TextPatternRangeEndpoint_Start,
                 window,
@@ -238,22 +238,36 @@ impl NativeReader {
             )
         }
         .map_err(native)?
-            < 0
-            || unsafe {
-                selected.CompareEndpoints(
-                    TextPatternRangeEndpoint_End,
-                    window,
-                    TextPatternRangeEndpoint_End,
-                )
-            }
-            .map_err(native)?
-                > 0
-        {
-            return Err(ReadError::WindowChanged);
+            < 0;
+        let after_end = unsafe {
+            selected.CompareEndpoints(
+                TextPatternRangeEndpoint_End,
+                window,
+                TextPatternRangeEndpoint_End,
+            )
         }
-        let start_text =
-            selection_prefix(window, &selected, TextPatternRangeEndpoint_Start, &text)?;
-        let end_text = selection_prefix(window, &selected, TextPatternRangeEndpoint_End, &text)?;
+        .map_err(native)?
+            > 0;
+        let (start_text, end_text) = if before_start || after_end {
+            if self.clipped_edges != (false, false) {
+                return Err(ReadError::WindowChanged);
+            }
+            let prefix = verified_boundary_caret(
+                automation,
+                element,
+                window,
+                &selected,
+                &text,
+                before_start,
+                after_end,
+            )?;
+            (prefix.clone(), prefix)
+        } else {
+            (
+                selection_prefix(window, &selected, TextPatternRangeEndpoint_Start, &text)?,
+                selection_prefix(window, &selected, TextPatternRangeEndpoint_End, &text)?,
+            )
+        };
         if !text.starts_with(&start_text)
             || !text.starts_with(&end_text)
             || !end_text.starts_with(&start_text)
@@ -450,6 +464,115 @@ fn selection_prefix(
     )
 }
 
+/// A renderer may represent the last caret as an accessibility-tree position
+/// just beyond the editor's DocumentRange, even though the caret is in the
+/// editor. Only accept the anomaly for a collapsed selection whose enclosing
+/// element belongs to this editor and whose value/text partition agrees.
+fn range_in_editor(
+    automation: &IUIAutomation,
+    element: &IUIAutomationElement,
+    range: &IUIAutomationTextRange,
+) -> Result<bool, ReadError> {
+    let mut current = unsafe { range.GetEnclosingElement() }.map_err(native)?;
+    let pid = unsafe { element.CurrentProcessId() }.map_err(native)?;
+    let walker = unsafe { automation.RawViewWalker() }.map_err(native)?;
+    for _ in 0..8 {
+        if unsafe { current.CurrentProcessId() }.map_err(native)? != pid {
+            return Ok(false);
+        }
+        check_not_password(&current)?;
+        if unsafe { automation.CompareElements(&current, element) }
+            .map_err(native)?
+            .as_bool()
+        {
+            return Ok(true);
+        }
+        let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+            return Ok(false);
+        };
+        current = parent;
+    }
+    Ok(false)
+}
+
+fn boundary_prefix<'a>(
+    text: &'a str,
+    value: &str,
+    prefix: &str,
+    suffix: &str,
+    before_start: bool,
+    after_end: bool,
+) -> Option<&'a str> {
+    if value != text {
+        return None;
+    }
+    match (before_start, after_end) {
+        (true, false) if prefix.is_empty() && suffix == text => Some(""),
+        (false, true) if prefix == text && suffix.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+fn verified_boundary_caret(
+    automation: &IUIAutomation,
+    element: &IUIAutomationElement,
+    window: &IUIAutomationTextRange,
+    selected: &IUIAutomationTextRange,
+    text: &str,
+    before_start: bool,
+    after_end: bool,
+) -> Result<String, ReadError> {
+    if before_start == after_end
+        || unsafe {
+            selected.CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                selected,
+                TextPatternRangeEndpoint_End,
+            )
+        }
+        .map_err(native)?
+            != 0
+        || !range_in_editor(automation, element, selected)?
+    {
+        return Err(ReadError::WindowChanged);
+    }
+    let value = read_value_pattern(element)?;
+    if value != text {
+        return Err(ReadError::WindowChanged);
+    }
+    let prefix = unsafe { window.Clone() }.map_err(native)?;
+    let suffix = unsafe { window.Clone() }.map_err(native)?;
+    unsafe {
+        prefix
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                selected,
+                TextPatternRangeEndpoint_Start,
+            )
+            .map_err(native)?;
+        suffix
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_Start,
+                selected,
+                TextPatternRangeEndpoint_End,
+            )
+            .map_err(native)?;
+    }
+    let prefix = bounded_text(
+        unsafe { prefix.GetText((MAX_UNITS + 1) as i32) }
+            .map_err(native)?
+            .to_string(),
+    )?;
+    let suffix = bounded_text(
+        unsafe { suffix.GetText((MAX_UNITS + 1) as i32) }
+            .map_err(native)?
+            .to_string(),
+    )?;
+    boundary_prefix(text, &value, &prefix, &suffix, before_start, after_end)
+        .map(str::to_owned)
+        .ok_or(ReadError::WindowChanged)
+}
+
 fn local_window(
     element: &IUIAutomationElement,
     lookbehind: usize,
@@ -457,6 +580,17 @@ fn local_window(
     let pattern =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
             .map_err(native)?;
+    let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+    // Chromium's character-unit movement can cross an input's accessibility
+    // subtree into unrelated page controls. A field fitting either context
+    // limit can be read directly without moving the selection at all.
+    let whole_limit = lookbehind.min(CONTEXT_UNITS);
+    let whole_text = unsafe { document.GetText((whole_limit + 1) as i32) }
+        .map_err(native)?
+        .to_string();
+    if whole_text.encode_utf16().count() <= whole_limit {
+        return Ok((document, (false, false)));
+    }
     let selected = selected_range(element, &pattern)?;
     let window = unsafe { selected.Clone() }.map_err(native)?;
     let lookbehind = i32::try_from(lookbehind).map_err(|_| ReadError::TooLarge)?;
@@ -476,7 +610,19 @@ fn local_window(
             )
             .map_err(native)?;
     }
-    let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+    // Larger editors still retain bounded interior anchors. Clamp movements
+    // that crossed either document edge before reading any window text.
+    for (endpoint, outside_sign) in [
+        (TextPatternRangeEndpoint_Start, -1),
+        (TextPatternRangeEndpoint_End, 1),
+    ] {
+        let comparison =
+            unsafe { window.CompareEndpoints(endpoint, &document, endpoint) }.map_err(native)?;
+        if comparison.signum() == outside_sign {
+            unsafe { window.MoveEndpointByRange(endpoint, &document, endpoint) }
+                .map_err(native)?;
+        }
+    }
     let clipped_edges = (
         unsafe {
             window.CompareEndpoints(
@@ -736,6 +882,30 @@ mod browser_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anomalous_boundary_requires_exact_value_and_partition() {
+        assert_eq!(
+            boundary_prefix("前文", "前文", "前文", "", false, true),
+            Some("前文")
+        );
+        assert_eq!(
+            boundary_prefix("前文", "前文", "", "前文", true, false),
+            Some("")
+        );
+        for (value, prefix, suffix, before, after) in [
+            ("其他", "前文", "", false, true),
+            ("前文", "网页前文", "", false, true),
+            ("前文", "前", "文", false, true),
+            ("前文", "前文", "", true, true),
+            ("前文", "", "网页前文", true, false),
+        ] {
+            assert_eq!(
+                boundary_prefix("前文", value, prefix, suffix, before, after),
+                None
+            );
+        }
+    }
 
     #[test]
     fn mixed_document_requires_a_writable_selection() {
