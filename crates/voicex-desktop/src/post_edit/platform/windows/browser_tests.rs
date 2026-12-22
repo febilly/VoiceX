@@ -126,6 +126,31 @@ async fn evaluate(socket: &mut Cdp, id: u64, expression: &str) {
     );
 }
 
+// The CDP target advertises its navigation URL before the renderer has
+// finished loading the document and executing the fixture's script.
+async fn wait_fixture_ready(socket: &mut Cdp) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let response = cdp_call(
+            socket,
+            2,
+            "Runtime.evaluate",
+            json!({
+                "expression": "({url: location.href, title: document.title, ready: document.readyState === 'complete' && typeof seed === 'function' && typeof rerender === 'function' && !!document.getElementById('rich')})",
+                "returnByValue": true
+            }),
+        )
+        .await;
+        let state = &response["result"]["value"];
+        if state["ready"] == true {
+            assert_eq!(state["title"], "VoiceX UIA fixture");
+            return;
+        }
+        assert!(Instant::now() < deadline, "fixture not ready: {response}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn connect(profile: &Path, browser: &mut Browser) -> Cdp {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -230,10 +255,7 @@ async fn chromium_editor_retains_verified_injection_across_dom_rerender() {
     std::fs::write(&fixture, FIXTURE).unwrap();
     let profile = temp.path().join("profile");
     let exe = browser_path();
-    let url = format!(
-        "file:///{}",
-        fixture.display().to_string().replace('\\', "/")
-    );
+    let url = reqwest::Url::from_file_path(&fixture).expect("absolute fixture file URL");
     let mut browser = Browser(
         Command::new(&exe)
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -256,6 +278,7 @@ async fn chromium_editor_retains_verified_injection_across_dom_rerender() {
     let pid = browser.0.id();
     let mut socket = connect(&profile, &mut browser).await;
     cdp_call(&mut socket, 1, "Page.bringToFront", json!({})).await;
+    wait_fixture_ready(&mut socket).await;
     // The native reader checks this browser's actual focused element and PID.
     // All text below is a synthetic fixture, never user text.
     let mut reader = NativeReader::new();
