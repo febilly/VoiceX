@@ -54,6 +54,14 @@ fn reason_label(reason: Reason) -> &'static str {
         Reason::SecureInput => tr("安全输入框"),
         Reason::SecurityUnknown => tr("无法确认输入框是否安全"),
         Reason::UnsupportedControl => tr("输入框不支持所需读取能力"),
+        Reason::ControlTypeUnsupported => tr("UIA 控件类型不是可识别的文本编辑器"),
+        Reason::ControlNotFocusable => tr("UIA 未报告控件可获得键盘焦点"),
+        Reason::ControlReadOnly => tr("UIA 将文本控件标为只读"),
+        Reason::EditablePatternMissing => tr("缺少可读取的 TextPattern / ValuePattern"),
+        Reason::ComboTextPatternMissing => tr("组合框缺少 TextPattern"),
+        Reason::DocumentEditabilityUnknown => tr("无法确认文档或光标范围可编辑"),
+        Reason::SelectionUnavailable => tr("UIA 没有提供有效的活动光标或选区"),
+        Reason::MultipleSelections => tr("UIA 返回多个选区，无法确定输入位置"),
         Reason::PermissionDenied => tr("缺少系统辅助功能权限"),
         Reason::TargetChanged => tr("目标或焦点已改变"),
         Reason::NoValue => tr("输入框未提供所需数据"),
@@ -200,6 +208,10 @@ impl Render for View {
         } else {
             tr("仅检测观察边界，不读取发送回执。")
         };
+        let mut status = description(self.status.clone());
+        if let Some(code) = self.status.native_code {
+            status.push_str(&format!(" · HRESULT 0x{:08X}", code as u32));
+        }
         let timing = self.status.last_observed_ms.map_or_else(
             || self.status.strategy.unwrap_or("—").to_owned(),
             |ms| {
@@ -235,7 +247,7 @@ impl Render for View {
                 .child(
                     div()
                         .text_color(theme.primary)
-                        .child(description(self.status.clone())),
+                        .child(status),
                 )
                 .child(div().text_size(px(11.)).child(state))
                 .child(

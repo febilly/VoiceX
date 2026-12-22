@@ -27,6 +27,14 @@ use windows::NativeReader;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadError {
     Unsupported,
+    ControlTypeUnsupported,
+    ControlNotFocusable,
+    ControlReadOnly,
+    EditablePatternMissing,
+    ComboTextPatternMissing,
+    DocumentEditabilityUnknown,
+    SelectionUnavailable,
+    MultipleSelections,
     PermissionDenied,
     SecureInput,
     SecurityUnknown,

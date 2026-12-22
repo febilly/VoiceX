@@ -101,7 +101,16 @@ impl State {
 }
 
 impl Shell {
-    pub(in crate::shell) fn tracking_setting(&self, locked: bool, cx: &App) -> Div {
+    pub(in crate::shell) fn tracking_enabled(&self) -> Option<bool> {
+        self.browser.edits.enabled
+    }
+
+    pub(in crate::shell) fn tracking_setting(
+        &self,
+        locked: bool,
+        show_status: bool,
+        cx: &App,
+    ) -> Div {
         let e = &self.browser.edits;
         let tx = self.bus.clone();
         let title = tr("记录输入后的修改");
@@ -116,7 +125,7 @@ impl Shell {
             .child(inputs::label(cx,title,tr("听写后短时读取目标输入框里你对这段文字的修改，在「历史 → 修改记录」中查看。修改随听写记录一同清理，默认只保存在本机，可在同步设置中手动导入。")));
         if let Some(err) = &e.tracking_error {
             labels = labels.child(hint(cx, err.clone()).text_color(cx.theme().danger));
-        } else if e.enabled == Some(true) {
+        } else if show_status && e.enabled == Some(true) {
             labels = labels.child(hint(cx, description(diagnostics::snapshot())));
         }
         inputs::row_base(cx, true).child(labels).child(toggle)

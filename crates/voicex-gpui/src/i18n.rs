@@ -35,6 +35,14 @@ macro_rules! tr_format {
 #[rustfmt::skip]
 pub fn tr(text: &str) -> &str {
     match text {
+        "UIA 控件类型不是可识别的文本编辑器" => if english() { "UIA control type is not a supported text editor" } else { text },
+        "UIA 未报告控件可获得键盘焦点" => if english() { "UIA does not report a keyboard-focusable control" } else { text },
+        "UIA 将文本控件标为只读" => if english() { "UIA reports a read-only text control" } else { text },
+        "缺少可读取的 TextPattern / ValuePattern" => if english() { "No usable TextPattern or ValuePattern" } else { text },
+        "组合框缺少 TextPattern" => if english() { "Combo box lacks TextPattern" } else { text },
+        "无法确认文档或光标范围可编辑" => if english() { "Could not confirm document or caret editability" } else { text },
+        "UIA 没有提供有效的活动光标或选区" => if english() { "UIA has no valid active caret or selection" } else { text },
+        "UIA 返回多个选区，无法确定输入位置" => if english() { "UIA returned multiple selections" } else { text },
         "打开纠错调试悬浮窗" => if english() { "Open correction debug overlay" } else { text },
         "关闭纠错调试悬浮窗" => if english() { "Close correction debug overlay" } else { text },
         "纠错识别调试" => if english() { "Correction observer debug" } else { text },
@@ -66,7 +74,7 @@ pub fn tr(text: &str) -> &str {
         "搜索词条或应用" => if english() { "Search corrections or apps" } else { text },
         "请求失败，请重试" => if english() { "Request failed. Try again." } else { text },
         "自动纠错学习尚未开启，请在 LLM 设置中打开。" => if english() { "Correction learning is off. Enable it in LLM settings." } else { text },
-        "修改记录尚未开启，请在历史页面开启。" => if english() { "Edit records are off. Enable them in History." } else { text },
+        "修改记录尚未开启，请打开上方开关。" => if english() { "Edit records are off. Turn on the switch above." } else { text },
         "暂无纠错记忆。修正听写结果后，符合条件的词条会出现在这里。" => if english() { "No correction memories yet. Eligible edits to dictation results will appear here." } else { text },
         "没有匹配的纠错记忆" => if english() { "No matching corrections" } else { text },
         "自动记忆来自最近的本地修改记录；只作为模型参考，不强制替换。手动词条长期保留。" => if english() { "Automatic memories come from recent local edits. They guide the models without forcing replacements. Manual rules are retained." } else { text },

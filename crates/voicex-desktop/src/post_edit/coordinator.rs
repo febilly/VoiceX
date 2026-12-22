@@ -377,7 +377,8 @@ fn establish_baseline(
             | ReadError::FieldCleared
             | ReadError::CompositionActive
             | ReadError::TooLarge
-            | ReadError::WindowChanged,
+            | ReadError::WindowChanged
+            | ReadError::SelectionUnavailable,
         )) => None,
         Ok(Err(error)) => return Err(BaselineFailure::read(worker, generation, error)),
         Err(_) => {
@@ -431,7 +432,8 @@ fn establish_baseline(
                 ReadError::NoValue
                 | ReadError::FieldCleared
                 | ReadError::CompositionActive
-                | ReadError::WindowChanged,
+                | ReadError::WindowChanged
+                | ReadError::SelectionUnavailable,
             ) if delay < 700 => continue,
             Err(error) => return Err(BaselineFailure::read(worker, generation, error)),
         };
@@ -996,6 +998,14 @@ fn error_details(error: ReadError, has_baseline: bool) -> (Status, Reason, Optio
         ReadError::SecureInput => (partial, Reason::SecureInput, None),
         ReadError::SecurityUnknown => (partial, Reason::SecurityUnknown, None),
         ReadError::Unsupported => (partial, Reason::UnsupportedControl, None),
+        ReadError::ControlTypeUnsupported => (partial, Reason::ControlTypeUnsupported, None),
+        ReadError::ControlNotFocusable => (partial, Reason::ControlNotFocusable, None),
+        ReadError::ControlReadOnly => (partial, Reason::ControlReadOnly, None),
+        ReadError::EditablePatternMissing => (partial, Reason::EditablePatternMissing, None),
+        ReadError::ComboTextPatternMissing => (partial, Reason::ComboTextPatternMissing, None),
+        ReadError::DocumentEditabilityUnknown => (partial, Reason::DocumentEditabilityUnknown, None),
+        ReadError::SelectionUnavailable => (partial, Reason::SelectionUnavailable, None),
+        ReadError::MultipleSelections => (partial, Reason::MultipleSelections, None),
         ReadError::PermissionDenied => (partial, Reason::PermissionDenied, None),
         ReadError::TargetChanged => (
             if has_baseline {
@@ -1055,6 +1065,35 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    #[test]
+    fn distinguishes_native_capability_failures() {
+        for (error, reason) in [
+            (
+                ReadError::ControlTypeUnsupported,
+                Reason::ControlTypeUnsupported,
+            ),
+            (ReadError::ControlNotFocusable, Reason::ControlNotFocusable),
+            (ReadError::ControlReadOnly, Reason::ControlReadOnly),
+            (
+                ReadError::EditablePatternMissing,
+                Reason::EditablePatternMissing,
+            ),
+            (
+                ReadError::ComboTextPatternMissing,
+                Reason::ComboTextPatternMissing,
+            ),
+            (
+                ReadError::DocumentEditabilityUnknown,
+                Reason::DocumentEditabilityUnknown,
+            ),
+            (ReadError::SelectionUnavailable, Reason::SelectionUnavailable),
+            (ReadError::MultipleSelections, Reason::MultipleSelections),
+        ] {
+            assert_eq!(error_details(error, false), (Status::Skipped, reason, None));
+            assert_eq!(error_details(error, true), (Status::Partial, reason, None));
+        }
+    }
+
     #[derive(Clone)]
     struct VirtualClock(Arc<Mutex<Instant>>);
     impl SessionClock for VirtualClock {
@@ -1080,6 +1119,7 @@ mod tests {
         NoValue,
         Composing,
         WindowChanged,
+        SelectionUnavailable,
         Cancel,
         Reinject,
         NextRecording(&'static str),
@@ -1144,6 +1184,7 @@ mod tests {
                 Step::NoValue => Err(ReadError::NoValue),
                 Step::Composing => Err(ReadError::CompositionActive),
                 Step::WindowChanged => Err(ReadError::WindowChanged),
+                Step::SelectionUnavailable => Err(ReadError::SelectionUnavailable),
                 Step::Cancel => {
                     *self.stop.lock().unwrap() = Some(EndReason::SessionCancelled);
                     cancel();
@@ -1311,6 +1352,51 @@ mod tests {
                 ));
             }
             assert_eq!(reframes.load(Ordering::SeqCst), 1);
+        }
+        diagnostics::set_enabled(false);
+    }
+
+    #[test]
+    fn missing_pre_caret_recovers_only_with_a_verified_post_anchor() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (text, expected) in [("支座返力", true), ("其他文字", false)] {
+            let start = Instant::now();
+            let clock = VirtualClock(Arc::new(Mutex::new(start)));
+            let reader = ScriptedReader {
+                clock: clock.clone(),
+                steps: [Step::SelectionUnavailable, Step::Text(text)].into(),
+                stop: Arc::new(Mutex::new(None)),
+                events: None,
+                last: None,
+            };
+            let worker = ObserverWorker::start_with(move || reader).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Err(ReadError::SelectionUnavailable)).unwrap();
+            let attempt = begin_attempt();
+            let result = establish_baseline(
+                &worker,
+                0,
+                attempt,
+                rx,
+                &Arc::new(Mutex::new(None)),
+                &receipt(start),
+                "支座返力",
+                &clock,
+            );
+            if expected {
+                let baseline = result.unwrap_or_else(|f| panic!("baseline failed: {:?}", f.reason));
+                assert_eq!(baseline.evidence, "post_anchored");
+                assert_eq!(baseline.observation.original_text(), "支座返力");
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(BaselineFailure {
+                        reason: Reason::BaselineTransformed,
+                        ..
+                    })
+                ));
+            }
         }
         diagnostics::set_enabled(false);
     }

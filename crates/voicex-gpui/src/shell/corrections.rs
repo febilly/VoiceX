@@ -177,6 +177,7 @@ impl Shell {
         let form_scope = scope_label(&form.scope, None);
         let before = form.before.clone();
         let after = form.after.clone();
+        let tracking_locked = locked;
         let busy = self.corrections.busy;
         let locked = locked || busy || self.corrections.catalog.is_none();
         let enabled = self
@@ -184,16 +185,12 @@ impl Shell {
             .settings
             .as_ref()
             .is_some_and(|s| s.polish.learning);
-        let tracking = self
-            .corrections
-            .catalog
-            .as_ref()
-            .is_some_and(|c| c.tracking);
-        let active = enabled && tracking;
+        let tracking = self.tracking_enabled();
+        let active = enabled && tracking == Some(true);
         let warning = if !enabled {
             Some(tr("自动纠错学习尚未开启，请在 LLM 设置中打开。"))
-        } else if !tracking {
-            Some(tr("修改记录尚未开启，请在历史页面开启。"))
+        } else if tracking == Some(false) {
+            Some(tr("修改记录尚未开启，请打开上方开关。"))
         } else {
             None
         };
@@ -242,6 +239,7 @@ impl Shell {
                 .ghost()
                 .compact(),
             )
+            .child(panel(cx).child(self.tracking_setting(tracking_locked, false, cx)))
             .when_some(warning, |d, warning| {
                 d.child(
                     div()
@@ -249,17 +247,15 @@ impl Shell {
                         .flex_col()
                         .gap_2()
                         .child(hint(cx, warning))
-                        .child(
-                            self.button("memory-settings", tr("前往设置"), move || {
-                                Event::Inputs(crate::inputs::Action::Navigate(if enabled {
-                                    Page::History
-                                } else {
-                                    Page::Polish
-                                }))
-                            })
-                            .ghost()
-                            .compact(),
-                        ),
+                        .when(!enabled, |d| {
+                            d.child(
+                                self.button("memory-settings", tr("前往设置"), || {
+                                    Event::Inputs(crate::inputs::Action::Navigate(Page::Polish))
+                                })
+                                .ghost()
+                                .compact(),
+                            )
+                        }),
                 )
             })
             .when_some(self.corrections.error.clone(), |d, error| {

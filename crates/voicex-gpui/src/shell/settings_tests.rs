@@ -1045,6 +1045,24 @@ async fn english_override_menu_saves_and_clears_the_target(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+async fn correction_page_can_enable_tracking_directly(cx: &mut TestAppContext) {
+    use crate::library::Reply;
+    let (handle, shell, rx) = mount(cx, Page::Corrections, &fixture());
+    cx.update(|cx| shell.update(cx, |s, cx| s.library_reply(Reply::Tracking(Ok(false)), cx)));
+    click(cx, handle, "post-edit");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::View(super::View::Tracking(true)))
+    ));
+    cx.update(|cx| shell.update(cx, |s, cx| s.library_reply(Reply::Tracking(Ok(true)), cx)));
+    click(cx, handle, "post-edit");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::View(super::View::Tracking(false)))
+    ));
+}
+
+#[gpui_kit::test]
 async fn edit_tracking_and_restore_original(cx: &mut TestAppContext) {
     use super::View;
     use crate::{

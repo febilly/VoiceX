@@ -5,12 +5,14 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{VT_BOOL, VT_UNKNOWN, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
-    IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationTextRange,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character, UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
+    IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationTextPattern2,
+    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, TextUnit_Character,
+    UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
     UIA_DocumentControlTypeId as UIA_DOCUMENT_CONTROL_TYPE_ID,
     UIA_EditControlTypeId as UIA_EDIT_CONTROL_TYPE_ID, UIA_IsReadOnlyAttributeId,
-    UIA_TextControlTypeId, UIA_TextEditPatternId, UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_TextControlTypeId, UIA_TextEditPatternId, UIA_TextPattern2Id, UIA_TextPatternId,
+    UIA_ValuePatternId,
 };
 use windows::core::{BSTR, Interface};
 
@@ -219,11 +221,7 @@ impl NativeReader {
         {
             return Err(ReadError::WindowChanged);
         }
-        let selections = unsafe { pattern.GetSelection() }.map_err(native)?;
-        if unsafe { selections.Length() }.map_err(native)? != 1 {
-            return Err(ReadError::Unsupported);
-        }
-        let selected = unsafe { selections.GetElement(0) }.map_err(native)?;
+        let selected = selected_range(element, &pattern)?;
         if unsafe {
             selected.CompareEndpoints(
                 TextPatternRangeEndpoint_Start,
@@ -393,6 +391,41 @@ fn read_only_attribute(
     Ok(attribute)
 }
 
+/// Use an actively focused caret only if UIA reports no selected ranges.
+fn selected_range(
+    element: &IUIAutomationElement,
+    pattern: &IUIAutomationTextPattern,
+) -> Result<IUIAutomationTextRange, ReadError> {
+    let selections = unsafe { pattern.GetSelection() }.map_err(native)?;
+    match unsafe { selections.Length() }.map_err(native)? {
+        1 => unsafe { selections.GetElement(0) }.map_err(native),
+        0 => {
+            let pattern = unsafe {
+                element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
+            }
+            .map_err(|_| ReadError::SelectionUnavailable)?;
+            let mut active = Default::default();
+            let caret = unsafe { pattern.GetCaretRange(&mut active) }.map_err(native)?;
+            if !active.as_bool() {
+                return Err(ReadError::SelectionUnavailable);
+            }
+            let length = unsafe {
+                caret.CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &caret,
+                    TextPatternRangeEndpoint_End,
+                )
+            }
+            .map_err(native)?;
+            if length != 0 {
+                return Err(ReadError::SelectionUnavailable);
+            }
+            Ok(caret)
+        }
+        _ => Err(ReadError::MultipleSelections),
+    }
+}
+
 fn local_window(
     element: &IUIAutomationElement,
     lookbehind: usize,
@@ -400,11 +433,7 @@ fn local_window(
     let pattern =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
             .map_err(native)?;
-    let selections = unsafe { pattern.GetSelection() }.map_err(native)?;
-    if unsafe { selections.Length() }.map_err(native)? != 1 {
-        return Err(ReadError::Unsupported);
-    }
-    let selected = unsafe { selections.GetElement(0) }.map_err(native)?;
+    let selected = selected_range(element, &pattern)?;
     let window = unsafe { selected.Clone() }.map_err(native)?;
     let lookbehind = i32::try_from(lookbehind).map_err(|_| ReadError::TooLarge)?;
     unsafe {
@@ -486,7 +515,17 @@ fn same_focus(automation: &IUIAutomation, element: &IUIAutomationElement) -> Res
     if unsafe { focused.CurrentProcessId() }.map_err(native)? as u32 != expected_pid {
         return Err(ReadError::TargetChanged);
     }
-    let resolved = resolve_editable_focus(automation, focused, expected_pid)?;
+    let resolved = match resolve_editable_focus(automation, focused, expected_pid) {
+        Err(
+            ReadError::ControlTypeUnsupported
+            | ReadError::ControlNotFocusable
+            | ReadError::ControlReadOnly
+            | ReadError::EditablePatternMissing
+            | ReadError::ComboTextPatternMissing
+            | ReadError::DocumentEditabilityUnknown,
+        ) => return Err(ReadError::TargetChanged),
+        result => result?,
+    };
     if !unsafe { automation.CompareElements(element, &resolved) }
         .map_err(native)?
         .as_bool()
@@ -513,13 +552,14 @@ fn resolve_editable_focus(
     expected_pid: u32,
 ) -> Result<IUIAutomationElement, ReadError> {
     check_not_password(&element)?;
-    if check_control(automation, &element).is_ok() {
-        return Ok(element);
-    }
+    let error = match check_control(automation, &element) {
+        Ok(()) => return Ok(element),
+        Err(error) => error,
+    };
     // Only climb from inline text leaves inside rich editors, never from
     // buttons, links, list items, or arbitrary page controls.
     if unsafe { element.CurrentControlType() }.map_err(native)? != UIA_TextControlTypeId {
-        return Ok(element);
+        return Err(error);
     }
     let walker = unsafe { automation.ControlViewWalker() }.map_err(native)?;
     let mut current = element.clone();
@@ -531,12 +571,13 @@ fn resolve_editable_focus(
             break;
         }
         check_not_password(&parent)?;
-        if check_control(automation, &parent).is_ok() {
-            return Ok(parent);
+        match check_control(automation, &parent) {
+            Ok(()) => return Ok(parent),
+            Err(ReadError::ControlTypeUnsupported) => current = parent,
+            Err(error) => return Err(error),
         }
-        current = parent;
     }
-    Ok(element)
+    Err(error)
 }
 
 fn value_pattern_writable(element: &IUIAutomationElement) -> Result<Option<bool>, ReadError> {
@@ -554,12 +595,12 @@ fn value_pattern_writable(element: &IUIAutomationElement) -> Result<Option<bool>
 fn read_value_pattern(element: &IUIAutomationElement) -> Result<String, ReadError> {
     let pattern =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
-            .map_err(|_| ReadError::Unsupported)?;
+            .map_err(|_| ReadError::EditablePatternMissing)?;
     if unsafe { pattern.CurrentIsReadOnly() }
         .map_err(native)?
         .as_bool()
     {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlReadOnly);
     }
     let value = unsafe { pattern.CurrentValue() }
         .map_err(native)?
@@ -574,33 +615,55 @@ fn check_editable(
 ) -> Result<(), ReadError> {
     let value_writable = value_pattern_writable(element)?;
     if value_writable == Some(false) {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlReadOnly);
     }
-    let text_read_only =
-        match unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
-        {
-            Ok(pattern) => {
-                let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
-                Some(read_only_attribute(automation, &document)?)
-            }
-            Err(_) => None,
-        };
-    if text_read_only == Some(ReadOnly::Yes) {
-        return Err(ReadError::Unsupported);
+    let pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }.ok();
+    let text_read_only = pattern
+        .as_ref()
+        .map(|pattern| {
+            let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+            read_only_attribute(automation, &document)
+        })
+        .transpose()?;
+    let result = editable_evidence(control_type, value_writable, text_read_only, None);
+    if result != Err(ReadError::DocumentEditabilityUnknown) {
+        return result;
+    }
+    // Some rich editors expose mixed editability for the whole document.
+    // Accept only explicit writable evidence at the focused selection/caret.
+    let Some(pattern) = pattern.as_ref() else {
+        return result;
+    };
+    let selected = selected_range(element, pattern)?;
+    let selection = read_only_attribute(automation, &selected)?;
+    editable_evidence(control_type, value_writable, text_read_only, Some(selection))
+}
+
+fn editable_evidence(
+    control_type: windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID,
+    value_writable: Option<bool>,
+    document: Option<ReadOnly>,
+    selection: Option<ReadOnly>,
+) -> Result<(), ReadError> {
+    if value_writable == Some(false) || document == Some(ReadOnly::Yes) {
+        return Err(ReadError::ControlReadOnly);
     }
     match control_type {
-        // Non-text dropdowns (<select> / CBS_DROPDOWNLIST) only expose
-        // ValuePattern; require TextPattern on ComboBox controls.
-        UIA_COMBO_BOX_CONTROL_TYPE_ID if text_read_only.is_none() => Err(ReadError::Unsupported),
-        // Whole-page web Document roots expose TextPattern + IsKeyboardFocusable;
-        // require positive evidence of editability for Document controls.
-        UIA_DOCUMENT_CONTROL_TYPE_ID
-            if text_read_only != Some(ReadOnly::No) && value_writable != Some(true) =>
-        {
-            Err(ReadError::Unsupported)
+        // Non-text dropdowns only expose ValuePattern.
+        UIA_COMBO_BOX_CONTROL_TYPE_ID if document.is_none() => {
+            Err(ReadError::ComboTextPatternMissing)
         }
-        _ if text_read_only.is_none() && value_writable != Some(true) => {
-            Err(ReadError::Unsupported)
+        // Web page roots may appear focusable. Require positive editability.
+        UIA_DOCUMENT_CONTROL_TYPE_ID
+            if document != Some(ReadOnly::No)
+                && value_writable != Some(true)
+                && selection != Some(ReadOnly::No) =>
+        {
+            Err(ReadError::DocumentEditabilityUnknown)
+        }
+        _ if document.is_none() && value_writable != Some(true) => {
+            Err(ReadError::EditablePatternMissing)
         }
         _ => Ok(()),
     }
@@ -616,13 +679,16 @@ fn check_control(
         control_type,
         UIA_EDIT_CONTROL_TYPE_ID | UIA_DOCUMENT_CONTROL_TYPE_ID | UIA_COMBO_BOX_CONTROL_TYPE_ID
     ) {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlTypeUnsupported);
     }
     if !unsafe { element.CurrentIsKeyboardFocusable() }
         .map_err(native)?
         .as_bool()
+        && !unsafe { element.CurrentHasKeyboardFocus() }
+            .map_err(native)?
+            .as_bool()
     {
-        return Err(ReadError::Unsupported);
+        return Err(ReadError::ControlNotFocusable);
     }
     check_editable(automation, element, control_type)
 }
@@ -632,5 +698,51 @@ fn bounded_text(text: String) -> Result<String, ReadError> {
         Err(ReadError::TooLarge)
     } else {
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_document_requires_a_writable_selection() {
+        let document = UIA_DOCUMENT_CONTROL_TYPE_ID;
+        for selection in [
+            None,
+            Some(ReadOnly::Yes),
+            Some(ReadOnly::Mixed),
+            Some(ReadOnly::Unsupported),
+        ] {
+            assert_eq!(
+                editable_evidence(document, None, Some(ReadOnly::Mixed), selection),
+                Err(ReadError::DocumentEditabilityUnknown)
+            );
+        }
+        assert_eq!(
+            editable_evidence(document, None, Some(ReadOnly::Mixed), Some(ReadOnly::No)),
+            Ok(())
+        );
+        assert_eq!(
+            editable_evidence(
+                document,
+                Some(false),
+                Some(ReadOnly::Mixed),
+                Some(ReadOnly::No)
+            ),
+            Err(ReadError::ControlReadOnly)
+        );
+        assert_eq!(
+            editable_evidence(document, None, Some(ReadOnly::Yes), Some(ReadOnly::No)),
+            Err(ReadError::ControlReadOnly)
+        );
+        assert_eq!(
+            editable_evidence(UIA_COMBO_BOX_CONTROL_TYPE_ID, Some(true), None, None),
+            Err(ReadError::ComboTextPatternMissing)
+        );
+        assert_eq!(
+            editable_evidence(UIA_EDIT_CONTROL_TYPE_ID, None, None, None),
+            Err(ReadError::EditablePatternMissing)
+        );
     }
 }
