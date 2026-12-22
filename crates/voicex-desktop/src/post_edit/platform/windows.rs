@@ -619,8 +619,7 @@ fn local_window(
         let comparison =
             unsafe { window.CompareEndpoints(endpoint, &document, endpoint) }.map_err(native)?;
         if comparison.signum() == outside_sign {
-            unsafe { window.MoveEndpointByRange(endpoint, &document, endpoint) }
-                .map_err(native)?;
+            unsafe { window.MoveEndpointByRange(endpoint, &document, endpoint) }.map_err(native)?;
         }
     }
     let clipped_edges = (
