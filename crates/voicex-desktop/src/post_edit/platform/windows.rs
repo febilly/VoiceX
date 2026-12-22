@@ -251,7 +251,8 @@ impl NativeReader {
         {
             return Err(ReadError::WindowChanged);
         }
-        let start_text = selection_prefix(window, &selected, TextPatternRangeEndpoint_Start, &text)?;
+        let start_text =
+            selection_prefix(window, &selected, TextPatternRangeEndpoint_Start, &text)?;
         let end_text = selection_prefix(window, &selected, TextPatternRangeEndpoint_End, &text)?;
         if !text.starts_with(&start_text)
             || !text.starts_with(&end_text)

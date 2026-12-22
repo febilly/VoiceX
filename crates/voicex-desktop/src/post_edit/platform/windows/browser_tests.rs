@@ -148,7 +148,9 @@ async fn connect(profile: &Path, browser: &mut Browser) -> Cdp {
             && let Ok(pages) = response.json::<Vec<Value>>().await
             && let Some(url) = pages.iter().find_map(|page| {
                 (page["type"] == "page"
-                    && page["url"].as_str().is_some_and(|url| url.ends_with("fixture.html")))
+                    && page["url"]
+                        .as_str()
+                        .is_some_and(|url| url.ends_with("fixture.html")))
                 .then(|| page["webSocketDebuggerUrl"].as_str())
                 .flatten()
             })
@@ -175,7 +177,9 @@ async fn sample(
         };
         match result {
             Ok(snapshot)
-                if snapshot.text.trim_matches(voicex_core::post_edit::range::is_blank)
+                if snapshot
+                    .text
+                    .trim_matches(voicex_core::post_edit::range::is_blank)
                     == expected =>
             {
                 println!(
@@ -276,17 +280,14 @@ async fn chromium_editor_retains_verified_injection_across_dom_rerender() {
         )
         .await;
         let after = sample(&mut reader, pid, false, &format!("{prefix}支座返力")).await;
-        let tracker = RangeTracker::from_before_after(
-            &snapshot(&before),
-            &snapshot(&after),
-            "支座返力",
-        )
-        .unwrap_or_else(|error| {
-            panic!(
-                "{key} baseline: {error:?}, before={:?}, after={:?}",
-                before.text, after.text
-            )
-        });
+        let tracker =
+            RangeTracker::from_before_after(&snapshot(&before), &snapshot(&after), "支座返力")
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{key} baseline: {error:?}, before={:?}, after={:?}",
+                        before.text, after.text
+                    )
+                });
         let correction = if key == "rich" {
             format!("rerender('{prefix}支座反力')")
         } else {

@@ -689,8 +689,10 @@ fn observe(
                         generation,
                         stop_reason.unwrap_or(EndReason::Timeout),
                     );
-                    if matches!(error, ReadError::WindowChanged | ReadError::SelectionUnavailable)
-                        && done.result.confirmed.is_none()
+                    if matches!(
+                        error,
+                        ReadError::WindowChanged | ReadError::SelectionUnavailable
+                    ) && done.result.confirmed.is_none()
                     {
                         done.result.status = ObservationStatus::Ambiguous;
                     }
