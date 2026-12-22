@@ -1003,7 +1003,9 @@ fn error_details(error: ReadError, has_baseline: bool) -> (Status, Reason, Optio
         ReadError::ControlReadOnly => (partial, Reason::ControlReadOnly, None),
         ReadError::EditablePatternMissing => (partial, Reason::EditablePatternMissing, None),
         ReadError::ComboTextPatternMissing => (partial, Reason::ComboTextPatternMissing, None),
-        ReadError::DocumentEditabilityUnknown => (partial, Reason::DocumentEditabilityUnknown, None),
+        ReadError::DocumentEditabilityUnknown => {
+            (partial, Reason::DocumentEditabilityUnknown, None)
+        }
         ReadError::SelectionUnavailable => (partial, Reason::SelectionUnavailable, None),
         ReadError::MultipleSelections => (partial, Reason::MultipleSelections, None),
         ReadError::PermissionDenied => (partial, Reason::PermissionDenied, None),
@@ -1086,7 +1088,10 @@ mod tests {
                 ReadError::DocumentEditabilityUnknown,
                 Reason::DocumentEditabilityUnknown,
             ),
-            (ReadError::SelectionUnavailable, Reason::SelectionUnavailable),
+            (
+                ReadError::SelectionUnavailable,
+                Reason::SelectionUnavailable,
+            ),
             (ReadError::MultipleSelections, Reason::MultipleSelections),
         ] {
             assert_eq!(error_details(error, false), (Status::Skipped, reason, None));

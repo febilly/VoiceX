@@ -637,7 +637,12 @@ fn check_editable(
     };
     let selected = selected_range(element, pattern)?;
     let selection = read_only_attribute(automation, &selected)?;
-    editable_evidence(control_type, value_writable, text_read_only, Some(selection))
+    editable_evidence(
+        control_type,
+        value_writable,
+        text_read_only,
+        Some(selection),
+    )
 }
 
 fn editable_evidence(

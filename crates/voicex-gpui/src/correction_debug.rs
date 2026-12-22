@@ -244,11 +244,7 @@ impl Render for View {
                         .text_size(px(16.))
                         .child(tr("纠错识别调试")),
                 )
-                .child(
-                    div()
-                        .text_color(theme.primary)
-                        .child(status),
-                )
+                .child(div().text_color(theme.primary).child(status))
                 .child(div().text_size(px(11.)).child(state))
                 .child(
                     div()
