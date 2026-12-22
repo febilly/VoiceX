@@ -81,6 +81,7 @@ fn reason_label(reason: Reason) -> &'static str {
         Reason::Interrupted => tr("观察被新录音或取消中断"),
         Reason::FieldCleared => tr("输入框被清空"),
         Reason::RangeAmbiguous => tr("修改范围存在歧义"),
+        Reason::NativeWindowChanged => tr("系统文本范围发生变化，无法核对"),
         Reason::BudgetExceeded => tr("超过处理预算"),
         Reason::Timeout => tr("达到观察时限"),
         Reason::SessionCancelled => tr("录音会话已取消"),

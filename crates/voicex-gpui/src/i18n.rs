@@ -1173,6 +1173,7 @@ fn english_text(text: &str) -> &str {
         "观察被新录音或取消中断" => "Interrupted by a new recording or cancellation",
         "输入框被清空" => "Input field was cleared",
         "修改范围存在歧义" => "The edited range is ambiguous",
+        "系统文本范围发生变化，无法核对" => "Native text range changed; cannot verify it",
         "超过处理预算" => "Processing budget exceeded",
         "达到观察时限" => "Observation time limit reached",
         "录音会话已取消" => "Recording session cancelled",

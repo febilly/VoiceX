@@ -50,6 +50,7 @@ pub enum Reason {
     Interrupted,
     FieldCleared,
     RangeAmbiguous,
+    NativeWindowChanged,
     BudgetExceeded,
     Timeout,
     FocusLeft,

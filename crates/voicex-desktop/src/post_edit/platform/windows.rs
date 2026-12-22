@@ -178,31 +178,39 @@ impl NativeReader {
             unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
                 .map_err(native)?;
         let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
-        let window = self.window.as_ref().ok_or(ReadError::TargetChanged)?;
-        // Keep true document edges attached, including a degenerate empty
-        // field before injection. Clipped interior edges stay native anchors.
-        unsafe {
-            if !self.clipped_edges.0 {
-                window
-                    .MoveEndpointByRange(
-                        TextPatternRangeEndpoint_Start,
-                        &document,
-                        TextPatternRangeEndpoint_Start,
-                    )
-                    .map_err(native)?;
+        // For a complete, previously bounded editor the stable identity is
+        // the focused control, not a COM text range. Chromium can replace its
+        // text nodes on every edit; a retained range can then refer to detached
+        // nodes even when the editor is still focused. Reacquire its document
+        // range. For a clipped window, keep the original interior anchors and
+        // guards; never silently follow the caret into unrelated text.
+        let window = if self.clipped_edges == (false, false) {
+            &document
+        } else {
+            let window = self.window.as_ref().ok_or(ReadError::TargetChanged)?;
+            unsafe {
+                if !self.clipped_edges.0 {
+                    window
+                        .MoveEndpointByRange(
+                            TextPatternRangeEndpoint_Start,
+                            &document,
+                            TextPatternRangeEndpoint_Start,
+                        )
+                        .map_err(native)?;
+                }
+                if !self.clipped_edges.1 {
+                    window
+                        .MoveEndpointByRange(
+                            TextPatternRangeEndpoint_End,
+                            &document,
+                            TextPatternRangeEndpoint_End,
+                        )
+                        .map_err(native)?;
+                }
             }
-            if !self.clipped_edges.1 {
-                window
-                    .MoveEndpointByRange(
-                        TextPatternRangeEndpoint_End,
-                        &document,
-                        TextPatternRangeEndpoint_End,
-                    )
-                    .map_err(native)?;
-            }
-        }
-        // Read the retained local range, never the whole document or an
-        // unbounded prefix from its beginning. UIA owns range endpoint updates.
+            window
+        };
+        // Both whole and clipped fields retain the same bounded read limit.
         let text = bounded_text(
             unsafe { window.GetText((MAX_UNITS + 1) as i32) }
                 .map_err(native)?
@@ -243,39 +251,24 @@ impl NativeReader {
         {
             return Err(ReadError::WindowChanged);
         }
-        let prefix_start = unsafe { window.Clone() }.map_err(native)?;
-        unsafe {
-            prefix_start.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
-                &selected,
-                TextPatternRangeEndpoint_Start,
-            )
-        }
-        .map_err(native)?;
-        let prefix_end = unsafe { window.Clone() }.map_err(native)?;
-        unsafe {
-            prefix_end.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
-                &selected,
-                TextPatternRangeEndpoint_End,
-            )
-        }
-        .map_err(native)?;
-        let start_text = bounded_text(
-            unsafe { prefix_start.GetText((MAX_UNITS + 1) as i32) }
-                .map_err(native)?
-                .to_string(),
-        )?;
-        let end_text = bounded_text(
-            unsafe { prefix_end.GetText((MAX_UNITS + 1) as i32) }
-                .map_err(native)?
-                .to_string(),
-        )?;
+        let start_text = selection_prefix(window, &selected, TextPatternRangeEndpoint_Start, &text)?;
+        let end_text = selection_prefix(window, &selected, TextPatternRangeEndpoint_End, &text)?;
         if !text.starts_with(&start_text)
             || !text.starts_with(&end_text)
             || !end_text.starts_with(&start_text)
         {
-            return Err(ReadError::TargetChanged);
+            // A provider can change the document between two range reads.
+            // Leave this sample unresolved; the next read still checks focus
+            // and editability and uses the same control identity.
+            return Err(ReadError::WindowChanged);
+        }
+        if self.clipped_edges == (false, false)
+            && unsafe { window.GetText((MAX_UNITS + 1) as i32) }
+                .map_err(native)?
+                .to_string()
+                != text
+        {
+            return Err(ReadError::WindowChanged);
         }
         self.guards
             .check(&text, self.clipped_edges.0, self.clipped_edges.1)?;
@@ -424,6 +417,36 @@ fn selected_range(
         }
         _ => Err(ReadError::MultipleSelections),
     }
+}
+
+/// Endpoint equality is stronger evidence than the text a provider happens
+/// to return for an empty prefix. Read an interior prefix only when needed.
+fn selection_prefix(
+    window: &IUIAutomationTextRange,
+    selected: &IUIAutomationTextRange,
+    endpoint: windows::Win32::UI::Accessibility::TextPatternRangeEndpoint,
+    text: &str,
+) -> Result<String, ReadError> {
+    if unsafe { selected.CompareEndpoints(endpoint, window, TextPatternRangeEndpoint_Start) }
+        .map_err(native)?
+        == 0
+    {
+        return Ok(String::new());
+    }
+    if unsafe { selected.CompareEndpoints(endpoint, window, TextPatternRangeEndpoint_End) }
+        .map_err(native)?
+        == 0
+    {
+        return Ok(text.to_owned());
+    }
+    let prefix = unsafe { window.Clone() }.map_err(native)?;
+    unsafe { prefix.MoveEndpointByRange(TextPatternRangeEndpoint_End, selected, endpoint) }
+        .map_err(native)?;
+    bounded_text(
+        unsafe { prefix.GetText((MAX_UNITS + 1) as i32) }
+            .map_err(native)?
+            .to_string(),
+    )
 }
 
 fn local_window(
@@ -705,6 +728,9 @@ fn bounded_text(text: String) -> Result<String, ReadError> {
         Ok(text)
     }
 }
+
+#[cfg(test)]
+mod browser_tests;
 
 #[cfg(test)]
 mod tests {

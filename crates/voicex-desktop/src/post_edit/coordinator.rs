@@ -667,11 +667,13 @@ fn observe(
             Err(
                 error @ (ReadError::CompositionActive
                 | ReadError::WindowChanged
-                | ReadError::NoValue),
+                | ReadError::NoValue
+                | ReadError::SelectionUnavailable),
             ) => {
                 observation.unresolved_input();
                 let issue = match error {
-                    ReadError::WindowChanged => Reason::RangeAmbiguous,
+                    ReadError::WindowChanged => Reason::NativeWindowChanged,
+                    ReadError::SelectionUnavailable => Reason::SelectionUnavailable,
                     ReadError::NoValue => Reason::NoValue,
                     _ => Reason::CompositionActive,
                 };
@@ -687,16 +689,12 @@ fn observe(
                         generation,
                         stop_reason.unwrap_or(EndReason::Timeout),
                     );
-                    done.reason = match error {
-                        ReadError::WindowChanged => {
-                            if done.result.confirmed.is_none() {
-                                done.result.status = ObservationStatus::Ambiguous;
-                            }
-                            Reason::RangeAmbiguous
-                        }
-                        ReadError::NoValue => Reason::NoValue,
-                        _ => Reason::CompositionActive,
-                    };
+                    if matches!(error, ReadError::WindowChanged | ReadError::SelectionUnavailable)
+                        && done.result.confirmed.is_none()
+                    {
+                        done.result.status = ObservationStatus::Ambiguous;
+                    }
+                    done.reason = issue;
                     return done;
                 }
                 if can_retry_next_recording {
@@ -1049,7 +1047,7 @@ fn error_details(error: ReadError, has_baseline: bool) -> (Status, Reason, Optio
         ),
         ReadError::FieldCleared => (partial, Reason::FieldCleared, None),
         ReadError::TooLarge => (partial, Reason::TooLarge, None),
-        ReadError::WindowChanged => (Status::Ambiguous, Reason::RangeAmbiguous, None),
+        ReadError::WindowChanged => (Status::Ambiguous, Reason::NativeWindowChanged, None),
         ReadError::CompositionActive => (partial, Reason::CompositionActive, None),
         ReadError::TimedOut { .. } | ReadError::WorkerBusy => (
             if has_baseline {
@@ -1783,7 +1781,11 @@ mod tests {
     fn persistent_ambiguity_preserves_a_stable_correction_as_partial() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
-        for unresolved in [Step::Text("支座反力继续写"), Step::WindowChanged] {
+        for unresolved in [
+            Step::Text("支座反力继续写"),
+            Step::WindowChanged,
+            Step::SelectionUnavailable,
+        ] {
             let mut steps = vec![
                 Step::Text("支座返力"),
                 Step::Text("支座反力"),
@@ -1795,7 +1797,12 @@ mod tests {
             assert!(record.stable && !record.complete && record.has_newer_unconfirmed_input);
             let status = diagnostics::snapshot();
             assert_eq!(status.status, Status::Partial);
-            assert_eq!(status.reason, Reason::RangeAmbiguous);
+            let reason = match unresolved {
+                Step::WindowChanged => Reason::NativeWindowChanged,
+                Step::SelectionUnavailable => Reason::SelectionUnavailable,
+                _ => Reason::RangeAmbiguous,
+            };
+            assert_eq!(status.reason, reason);
         }
         diagnostics::set_enabled(false);
     }
@@ -1806,6 +1813,7 @@ mod tests {
         for middle in [
             Step::Composing,
             Step::WindowChanged,
+            Step::SelectionUnavailable,
             Step::NoValue,
             Step::Text("支座返fan"),
         ] {

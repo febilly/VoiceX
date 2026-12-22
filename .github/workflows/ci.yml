@@ -68,6 +68,10 @@ jobs:
       - name: Run tests including desktop integrations and isolated two-device sync
         if: inputs.integration
         run: cargo xtask integration
+      - name: Observe real Chromium input and rich-text rerender
+        if: matrix.os == 'windows-latest'
+        timeout-minutes: 10
+        run: cargo test --locked -p voicex-desktop --lib post_edit::platform::windows::browser_tests::chromium_editor_retains_verified_injection_across_dom_rerender -- --ignored --exact --nocapture
 
   windows-package:
     name: Build and smoke-test Windows x64 installer
