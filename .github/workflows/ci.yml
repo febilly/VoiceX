@@ -71,7 +71,16 @@ jobs:
       - name: Observe real Chromium input and rich-text rerender
         if: matrix.os == 'windows-latest'
         timeout-minutes: 10
-        run: cargo test --locked -p voicex-desktop --lib post_edit::platform::windows::browser_tests::chromium_editor_retains_verified_injection_across_dom_rerender -- --ignored --exact --nocapture
+        # Select the same feature graph as the preceding suite so the desktop test
+        # binary can be reused, rather than compiling a second dependency graph.
+        run: |
+          $features = if ('${{ inputs.integration }}' -eq 'true') { 'voicex-gpui/integration-tests,voicex-gpui/sync-integration' } else { 'voicex-gpui/settings-ui-tests' }
+          cargo test --locked --lib --bins --features $features post_edit::platform::windows::browser_tests::chromium_editor_retains_verified_injection_across_dom_rerender -- --ignored --exact --nocapture 2>&1 | Tee-Object -Variable testLog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $scenarios = @($testLog | Select-String 'real Chromium .*: baseline, correction and continuation guard passed')
+          if ($scenarios.Count -ne 4 -or -not ($testLog -match 'test result: ok\. 1 passed; 0 failed')) {
+            throw 'Real Chromium integration test did not pass all four scenarios'
+          }
 
   windows-package:
     name: Build and smoke-test Windows x64 installer

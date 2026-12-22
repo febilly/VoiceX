@@ -187,6 +187,157 @@ async fn connect(profile: &Path, browser: &mut Browser) -> Cdp {
     }
 }
 
+// These probes run only in the isolated fixture, before the production
+// regression assertions. Inspect all editor states even when one of the
+// native reader's assertions would stop the test at its first failure.
+fn describe_fixture_ranges(element: &IUIAutomationElement, reader: &NativeReader) {
+    let Ok(pattern) =
+        (unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) })
+    else {
+        println!("fixture does not expose TextPattern");
+        return;
+    };
+    println!(
+        "fixture name: {:?}, control: {:?}, value: {:?}",
+        unsafe { element.CurrentName() }.map(|name| name.to_string()),
+        unsafe { element.CurrentControlType() },
+        read_value_pattern(element)
+    );
+    let Ok(document) = (unsafe { pattern.DocumentRange() }) else {
+        println!("fixture DocumentRange unavailable");
+        return;
+    };
+    let read = |range: &IUIAutomationTextRange| {
+        unsafe { range.GetText(128) }.map(|value| value.to_string())
+    };
+    println!(
+        "fixture document: {:?}, collapse comparison: {:?}",
+        read(&document),
+        unsafe {
+            document.CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                &document,
+                TextPatternRangeEndpoint_End,
+            )
+        }
+    );
+    let local = match local_window(element, CONTEXT_UNITS) {
+        Ok((window, clipped)) => {
+            println!(
+                "fixture local window: {:?}, clipped: {clipped:?}",
+                read(&window)
+            );
+            Some(window)
+        }
+        Err(error) => {
+            println!("fixture local window unavailable: {error:?}");
+            None
+        }
+    };
+    println!(
+        "fixture selection count: {:?}",
+        unsafe { pattern.GetSelection() }.and_then(|ranges| unsafe { ranges.Length() })
+    );
+    let selection = selected_range(element, &pattern);
+    let caret_pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id) };
+    let caret = caret_pattern.and_then(|pattern| {
+        let mut active = Default::default();
+        let range = unsafe { pattern.GetCaretRange(&mut active) }?;
+        println!("fixture active caret: {}", active.as_bool());
+        Ok(range)
+    });
+    // A selection range can differ from the independently reported active caret.
+    let candidates = [("selection", selection.ok()), ("caret", caret.ok())];
+    for (source, range) in candidates {
+        let Some(range) = range else {
+            println!("fixture {source} unavailable");
+            continue;
+        };
+        println!(
+            "fixture {source} text: {:?}, collapse comparison: {:?}",
+            read(&range),
+            unsafe {
+                range.CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &range,
+                    TextPatternRangeEndpoint_End,
+                )
+            }
+        );
+        for (label, bounds) in [
+            ("document", Some(&document)),
+            ("local", local.as_ref()),
+            ("retained", reader.window.as_ref()),
+        ] {
+            let Some(bounds) = bounds else {
+                continue;
+            };
+            for (name, endpoint) in [
+                ("start", TextPatternRangeEndpoint_Start),
+                ("end", TextPatternRangeEndpoint_End),
+            ] {
+                let to_start = unsafe {
+                    range.CompareEndpoints(endpoint, bounds, TextPatternRangeEndpoint_Start)
+                };
+                let to_end = unsafe {
+                    range.CompareEndpoints(endpoint, bounds, TextPatternRangeEndpoint_End)
+                };
+                let prefix = unsafe { bounds.Clone() }.and_then(|prefix| {
+                    unsafe {
+                        prefix.MoveEndpointByRange(TextPatternRangeEndpoint_End, &range, endpoint)
+                    }?;
+                    read(&prefix)
+                });
+                let suffix = unsafe { bounds.Clone() }.and_then(|suffix| {
+                    unsafe {
+                        suffix.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &range, endpoint)
+                    }?;
+                    read(&suffix)
+                });
+                println!(
+                    "fixture {label} {source} {name}: start={to_start:?}, end={to_end:?}, prefix={prefix:?}, suffix={suffix:?}"
+                );
+            }
+        }
+    }
+}
+
+async fn probe_fixture(reader: &NativeReader, pid: u32, stage: &str, expected: &str) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let automation = reader.automation.as_ref().unwrap();
+    loop {
+        if let Ok(focus) = unsafe { automation.GetFocusedElement() }
+            && unsafe { focus.CurrentProcessId() }.ok() == Some(pid as i32)
+        {
+            let resolved = resolve_editable_focus(automation, focus, pid);
+            if let Ok(element) = resolved {
+                let text_matches = |text: &str| {
+                    text.trim_matches(voicex_core::post_edit::range::is_blank) == expected
+                };
+                let value = read_value_pattern(&element).is_ok_and(|value| text_matches(&value));
+                let pattern = unsafe {
+                    element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                };
+                let document = pattern
+                    .and_then(|pattern| unsafe { pattern.DocumentRange() })
+                    .and_then(|range| unsafe { range.GetText(128) })
+                    .is_ok_and(|text| text_matches(&text.to_string()));
+                if value || document || Instant::now() >= deadline {
+                    println!("fixture probe {stage}: expected={expected:?}");
+                    describe_fixture_ranges(&element, reader);
+                    return;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            println!("fixture probe {stage}: focused editable target unavailable");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn sample(
     reader: &mut NativeReader,
     pid: u32,
@@ -231,8 +382,15 @@ async fn sample(
                         unsafe { focus.CurrentProcessId() },
                         unsafe { focus.CurrentControlType() }
                     );
+                    if unsafe { focus.CurrentProcessId() }.ok() == Some(pid as i32)
+                        && check_control(reader.automation.as_ref().unwrap(), &focus).is_ok()
+                    {
+                        describe_fixture_ranges(&focus, reader);
+                    }
                 }
-                panic!("fixture UIA read failed: {error:?}; capture={capture}");
+                panic!(
+                    "fixture UIA read failed: {error:?}; capture={capture}; expected={expected:?}"
+                );
             }
             _ => tokio::time::sleep(Duration::from_millis(100)).await,
         }
@@ -282,6 +440,57 @@ async fn chromium_editor_retains_verified_injection_across_dom_rerender() {
     // The native reader checks this browser's actual focused element and PID.
     // All text below is a synthetic fixture, never user text.
     let mut reader = NativeReader::new();
+    // Probe native range APIs independently of the correction algorithm. This
+    // first pass gathers evidence for all four editors and all edit phases.
+    for (id, key, prefix) in [
+        (100, "plain", "前文："),
+        (110, "textarea", "前文："),
+        (120, "rich", "前文："),
+        (130, "rich", ""),
+    ] {
+        evaluate(&mut socket, id, &format!("seed('{key}', '{prefix}')")).await;
+        probe_fixture(&reader, pid, &format!("{key} {prefix:?} before"), prefix).await;
+        cdp_call(
+            &mut socket,
+            id + 1,
+            "Input.insertText",
+            json!({"text": "支座返力"}),
+        )
+        .await;
+        probe_fixture(
+            &reader,
+            pid,
+            &format!("{key} {prefix:?} inserted"),
+            &format!("{prefix}支座返力"),
+        )
+        .await;
+        let correction = if key == "rich" {
+            format!("rerender('{prefix}支座反力')")
+        } else {
+            format!("seed('{key}', '{prefix}支座反力')")
+        };
+        evaluate(&mut socket, id + 2, &correction).await;
+        probe_fixture(
+            &reader,
+            pid,
+            &format!("{key} {prefix:?} corrected"),
+            &format!("{prefix}支座反力"),
+        )
+        .await;
+        let continuation = if key == "rich" {
+            format!("rerender('{prefix}支座反力继续写')")
+        } else {
+            format!("seed('{key}', '{prefix}支座反力继续写')")
+        };
+        evaluate(&mut socket, id + 3, &continuation).await;
+        probe_fixture(
+            &reader,
+            pid,
+            &format!("{key} {prefix:?} continuation"),
+            &format!("{prefix}支座反力继续写"),
+        )
+        .await;
+    }
     for (id, key, prefix) in [
         (10, "plain", "前文："),
         (20, "textarea", "前文："),
