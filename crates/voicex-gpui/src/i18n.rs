@@ -1177,6 +1177,8 @@ fn english_text(text: &str) -> &str {
         "达到观察时限" => "Observation time limit reached",
         "录音会话已取消" => "Recording session cancelled",
         "输入法正在组词" => "IME composition is active",
+        "正在等待输入法组词结束…" => "Waiting for IME composition to finish…",
+        "本次未观察：组词等待超时，请重新听写。" => "Observation skipped: IME composition timed out. Dictate again.",
         "焦点离开目标输入框" => "Focus left the target field",
         "开始下一次录音" => "Next recording started",
         "发生下一次文字注入" => "Another text injection started",

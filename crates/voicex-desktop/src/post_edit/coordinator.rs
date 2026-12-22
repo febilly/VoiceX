@@ -398,7 +398,14 @@ fn establish_baseline(
     }
     let verified_pre = pre.as_ref().is_some_and(|pre| pre.read_at <= started);
     let mut native_reads = 1;
-    for delay in [120, 300, 700] {
+    let mut waiting_for_composition = false;
+    // A brief IME conversion can outlast our normal 700 ms baseline window.
+    // Extend the window only while the provider explicitly reports composition;
+    // never learn uncommitted text or relax the original anchor checks.
+    for delay in [120, 300, 700, 1200, 2000, 3000] {
+        if delay > 700 && !waiting_for_composition {
+            break;
+        }
         if !wait_until(
             worker,
             generation,
@@ -426,12 +433,28 @@ fn establish_baseline(
                 READ_TIMEOUT,
             )
         };
+        let read = match read {
+            Ok(snapshot) if snapshot.composition == super::platform::CompositionState::Active => {
+                Err(ReadError::CompositionActive)
+            }
+            other => other,
+        };
+        waiting_for_composition = matches!(read, Err(ReadError::CompositionActive));
         let after = match read {
             Ok(snapshot) => snapshot,
+            Err(ReadError::CompositionActive) if delay < 3000 => {
+                diagnostics::publish(
+                    attempt,
+                    Status::Verifying,
+                    Reason::CompositionActive,
+                    None,
+                    None,
+                );
+                continue;
+            }
             Err(
                 ReadError::NoValue
                 | ReadError::FieldCleared
-                | ReadError::CompositionActive
                 | ReadError::WindowChanged
                 | ReadError::SelectionUnavailable,
             ) if delay < 700 => continue,
@@ -439,9 +462,6 @@ fn establish_baseline(
         };
         if !current(worker, generation, attempt) {
             return Err(BaselineFailure::new(generation, Reason::Interrupted));
-        }
-        if after.composition == super::platform::CompositionState::Active {
-            continue;
         }
         let tracker = if verified_pre {
             RangeTracker::from_before_after(
@@ -1401,6 +1421,84 @@ mod tests {
                         ..
                     })
                 ));
+            }
+        }
+        diagnostics::set_enabled(false);
+    }
+
+    #[test]
+    fn initial_ime_composition_gets_bounded_retries_without_learning_uncommitted_text() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (steps, expected) in [
+            (
+                vec![
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Text("支座返力"),
+                ],
+                Some(true),
+            ),
+            (
+                vec![
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Composing,
+                    Step::Text("其他文字"),
+                ],
+                Some(false),
+            ),
+            (vec![Step::Composing], None),
+        ] {
+            let start = Instant::now();
+            let clock = VirtualClock(Arc::new(Mutex::new(start)));
+            let reader = ScriptedReader {
+                clock: clock.clone(),
+                steps: steps.into(),
+                stop: Arc::new(Mutex::new(None)),
+                events: None,
+                last: None,
+            };
+            let worker = ObserverWorker::start_with(move || reader).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(Err(ReadError::CompositionActive)).unwrap();
+            let attempt = begin_attempt();
+            let result = establish_baseline(
+                &worker,
+                0,
+                attempt,
+                rx,
+                &Arc::new(Mutex::new(None)),
+                &receipt(start),
+                "支座返力",
+                &clock,
+            );
+            match expected {
+                Some(true) => {
+                    let baseline =
+                        result.unwrap_or_else(|f| panic!("baseline failed: {:?}", f.reason));
+                    assert_eq!(baseline.evidence, "post_anchored");
+                    assert_eq!(baseline.observation.original_text(), "支座返力");
+                    assert_eq!(clock.now() - start, Duration::from_millis(1200));
+                }
+                Some(false) => assert!(matches!(
+                    result,
+                    Err(BaselineFailure {
+                        reason: Reason::BaselineTransformed,
+                        ..
+                    })
+                )),
+                None => {
+                    assert!(matches!(
+                        result,
+                        Err(BaselineFailure {
+                            reason: Reason::CompositionActive,
+                            ..
+                        })
+                    ));
+                    assert_eq!(clock.now() - start, Duration::from_millis(3000));
+                }
             }
         }
         diagnostics::set_enabled(false);

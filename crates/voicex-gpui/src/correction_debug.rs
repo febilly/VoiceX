@@ -16,6 +16,13 @@ pub(crate) const WIDTH: f32 = 480.;
 pub(crate) const HEIGHT: f32 = 580.;
 
 pub(crate) fn description(snapshot: diagnostics::Snapshot) -> String {
+    if snapshot.reason == Reason::CompositionActive {
+        match snapshot.status {
+            Status::Verifying => return tr("正在等待输入法组词结束…").into(),
+            Status::Skipped => return tr("本次未观察：组词等待超时，请重新听写。").into(),
+            _ => {}
+        }
+    }
     let text = match snapshot.status {
         Status::Disabled => tr("已关闭"),
         Status::Ready => tr("已开启，等待下一次普通听写"),
@@ -392,6 +399,19 @@ fn show(handle: WindowHandle<View>, cx: &mut gpui_kit::AsyncApp) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composition_wait_and_terminal_skip_have_distinct_statuses() {
+        let mut snapshot = diagnostics::snapshot();
+        snapshot.reason = Reason::CompositionActive;
+        snapshot.status = Status::Verifying;
+        assert_eq!(description(snapshot.clone()), tr("正在等待输入法组词结束…"));
+        snapshot.status = Status::Skipped;
+        assert_eq!(
+            description(snapshot),
+            tr("本次未观察：组词等待超时，请重新听写。")
+        );
+    }
 
     #[test]
     fn debug_text_shows_unicode_replacements_and_bounds_long_values() {
